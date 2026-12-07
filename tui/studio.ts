@@ -1,21 +1,21 @@
 import {
+  Button,
   center,
   createMarkdown,
   defaultTheme,
   Dialog,
-  drawBox,
-  drawLines,
-  drawMeter,
+  easeOut,
   fill,
   type Frame,
   type Key,
   type Line,
   Listbox,
   matchesShortcut,
+  type Rect,
   ScrollArea,
+  setCell,
   split,
-  Table,
-  Tabs,
+  type StyleInput,
   Textarea,
   text,
   type Theme,
@@ -23,49 +23,72 @@ import {
 } from "tui";
 import type { ForgeStatus, SpoonRecord, StreamEvent } from "./protocol.ts";
 
+// Monochrome Vercel palette (matches tui-sdk assistant.ts & logs.ts):
+// one background, layered greys, one blue accent, green for live, red for errors.
 const BG = "#0a0a0a";
-const PANEL = "#121212";
-const RAISED = "#181818";
-const CHIP = "#202020";
+const PANEL = "#111111";
+const RAISED = "#141414";
+const CHIP = "#1c1c1c";
 const FG = "#ededed";
 const SECOND = "#a1a1a1";
 const MUTED = "#6b6b6b";
-const BORDER = "#2c2c2c";
-const AMBER = "#f5a623";
-const EMBER = "#ff7b3a";
-const BLUE = "#3291ff";
+const FAINT = "#4a4a4a";
+const THUMB = "#2a2a2a";
+const ACCENT = "#3291ff";
 const GREEN = "#3ecf8e";
+const AMBER = "#f5a623";
 const RED = "#ff6166";
+
+const LANE_COLORS: Record<TraceSpan["kind"], `#${string}`> = {
+  turn: "#5cc8ec",
+  tool: "#3291ff",
+  agent: "#3ecf8e",
+  approval: "#f5a623",
+};
+
+const EIGHTHS = [0x258f, 0x258e, 0x258d, 0x258c, 0x258b, 0x258a, 0x2589];
+const FULL_BLOCK = 0x2588;
 
 export const FORGE_THEME: Theme = {
   ...defaultTheme,
-  primary: { fg: AMBER, bg: BG, bold: true },
+  primary: { fg: "#ffffff", bg: BG, bold: true },
   success: { fg: GREEN, bg: BG },
   destructive: { fg: RED, bg: BG },
   muted: { fg: MUTED, bg: BG },
-  highlight: { fg: "#ffffff", bg: "#242424", bold: true },
-  selected: { fg: AMBER, bg: BG, bold: true },
-  code: { fg: "#e2e2e2", bg: CHIP },
-  link: { fg: BLUE, bg: BG, underline: true },
+  highlight: { fg: "#ffffff", bg: "#1f1f1f", bold: true },
+  selected: { fg: "#ffffff", bg: BG, bold: true },
+  code: { fg: "#d6d6d6", bg: CHIP },
+  link: { fg: FG, bg: BG, underline: true },
   heading: { fg: "#ffffff", bg: BG, bold: true },
-  border: { fg: BORDER, bg: BG },
-  match: { fg: BG, bg: AMBER },
+  border: { fg: THUMB, bg: BG },
+  match: { fg: BG, bg: FG },
 };
 
 export interface ChatMessage {
   id: string;
-  role: "you" | "blacksmith" | "system";
+  role: "you" | "agent" | "error";
+  sender: string;
   body: string;
-  at: string;
+  at: number;
 }
 
 export interface TraceSpan {
   id: string;
-  kind: "tool" | "turn" | "task" | "approval";
+  agent: string;
+  kind: "turn" | "tool" | "agent" | "approval";
   name: string;
   status: "running" | "completed" | "failed" | "paused" | "rejected";
-  startedAt: number;
-  durationMs?: number;
+  startMs: number;
+  endMs?: number;
+  detail: string;
+}
+
+export interface LogEntry {
+  id: string;
+  at: string;
+  agent: string;
+  level: "info" | "warn" | "error";
+  event: string;
   detail: string;
 }
 
@@ -78,23 +101,30 @@ export interface PendingInteraction {
 }
 
 export interface StudioState {
-  tab: "forge" | "spoons" | "trace";
+  tab: "chat" | "agents";
   baseUrl: string;
   connection: "connecting" | "connected" | "demo" | "error";
   connectionDetail: string;
   sessionId: string | null;
   status: ForgeStatus | null;
   spoons: SpoonRecord[];
-  activeSlug: string | null;
-  selectedSlug: string;
-  selectedFile: string;
+  /** Which agent you are currently talking to in Chat: null means the builder. */
+  chatTarget: string | null;
+  /** Which agent is highlighted in the Agents tab ("builder" or a spoon slug). */
+  inspectedAgent: string;
+  /** Selected span index in the Agents trace timeline. */
+  selectedSpanIndex: number;
   messages: ChatMessage[];
   streamingParts: Record<string, string>;
   activePartId: string | null;
   draft: string;
   busy: boolean;
-  activityText: string;
+  busySince: number;
+  runningTool: string | null;
+  editedAt: number;
+  traceOriginMs: number;
   spans: TraceSpan[];
+  logs: LogEntry[];
   pendingApproval: PendingInteraction | null;
   approvalChoice: "approve" | "deny";
   toast: string;
@@ -106,50 +136,97 @@ export interface StudioState {
 export interface StudioCallbacks {
   onSend: (prompt: string) => void;
   onApprove: (interactionId: string, decision: "approve" | "deny") => void;
-  onActivateSpoon: (slug: string) => void;
+  onTargetAgent: (slug: string | null) => void;
   onRefresh: () => void;
   onNewSession: () => void;
   onQuit: () => void;
 }
 
-export const QUICK_PROMPTS = [
-  {
-    key: "1",
-    label: "HN Launch Scout (iMsg)",
-    prompt:
-      "Forge me an eve agent called hn-launch-scout that fetches top Hacker News stories for AI & Vercel launches, supports Photon iMessage with tapback approvals, and has a daily 8am schedule. Verify it and ask me to ship it.",
-  },
-  {
-    key: "2",
-    label: "Site Uptime Sentinel",
-    prompt:
-      "Forge me an eve agent called uptime-sentinel with a check_endpoint tool that checks HTTP status and latency for any URL, verifies it in the sandbox, and asks me to ship it locally.",
-  },
-  {
-    key: "3",
-    label: "GitHub Release Brief",
-    prompt:
-      "Forge me an eve agent called release-brief that fetches the latest GitHub releases for any owner/repo and summarizes breaking changes. Verify it and ask for approval to ship.",
-  },
-];
+function nowClock(): string {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
 
-const STATUS_COLORS: Record<string, `#${string}`> = {
-  live: GREEN,
-  deployed: BLUE,
-  shipped: GREEN,
-  verified: AMBER,
-  draft: MUTED,
-};
+function channelVal(color: string, at: number): number {
+  return Number.parseInt(color.slice(at, at + 2), 16);
+}
 
-const SPAN_COLORS: Record<TraceSpan["status"], `#${string}`> = {
-  running: AMBER,
-  completed: GREEN,
-  failed: RED,
-  paused: BLUE,
-  rejected: RED,
-};
+function hexByte(value: number): string {
+  const out = Math.round(value).toString(16);
+  return out.length < 2 ? `0${out}` : out;
+}
 
-const SPARKS = ["✦", "✧", "⋆", "∗", "⚒", "✧"];
+function mixHex(from: string, to: string, amount: number): `#${string}` {
+  const t = Math.round(Math.max(0, Math.min(1, amount)) * 16) / 16;
+  const r = channelVal(from, 1) + (channelVal(to, 1) - channelVal(from, 1)) * t;
+  const g = channelVal(from, 3) + (channelVal(to, 3) - channelVal(from, 3)) * t;
+  const b = channelVal(from, 5) + (channelVal(to, 5) - channelVal(from, 5)) * t;
+  return `#${hexByte(r)}${hexByte(g)}${hexByte(b)}`;
+}
+
+/** Sub-cell eighth-block span bar (adapted from tui-sdk examples/shared/span.ts). */
+function drawSpanBar(
+  frame: Frame,
+  rect: Rect,
+  start: number,
+  end: number,
+  style: StyleInput,
+): void {
+  if (rect.columns <= 0 || !(end > start) || end <= 0 || start >= rect.columns) return;
+  const from = Math.max(0, Math.round(start * 8));
+  const to = Math.min(rect.columns * 8, Math.round(end * 8));
+  const plain = frame.styles.style({ fg: style.fg, bg: style.bg });
+  const inverse = frame.styles.style({ fg: style.fg, bg: style.bg, inverse: true });
+
+  const left = Math.min(from, rect.columns * 8 - 1);
+  const right = Math.max(to, left + 1);
+  const first = left >> 3;
+  const last = (right - 1) >> 3;
+  const before = left & 7;
+  const after = right - last * 8;
+
+  for (let row = 0; row < rect.rows; row++) {
+    const y = rect.y + row;
+    if (first === last) {
+      if (!before) {
+        setCell(
+          frame.cells,
+          rect.x + first,
+          y,
+          after === 8 ? FULL_BLOCK : (EIGHTHS[after - 1] ?? FULL_BLOCK),
+          plain,
+        );
+      } else if (after === 8) {
+        setCell(frame.cells, rect.x + first, y, EIGHTHS[before - 1] ?? FULL_BLOCK, inverse);
+      } else if (before <= 8 - after) {
+        setCell(frame.cells, rect.x + first, y, EIGHTHS[after - before - 1] ?? FULL_BLOCK, plain);
+      } else {
+        setCell(frame.cells, rect.x + first, y, EIGHTHS[7 - (after - before)] ?? FULL_BLOCK, inverse);
+      }
+      continue;
+    }
+    setCell(
+      frame.cells,
+      rect.x + first,
+      y,
+      before ? (EIGHTHS[before - 1] ?? FULL_BLOCK) : FULL_BLOCK,
+      before ? inverse : plain,
+    );
+    for (let col = first + 1; col < last; col++) {
+      setCell(frame.cells, rect.x + col, y, FULL_BLOCK, plain);
+    }
+    setCell(
+      frame.cells,
+      rect.x + last,
+      y,
+      after === 8 ? FULL_BLOCK : (EIGHTHS[after - 1] ?? FULL_BLOCK),
+      plain,
+    );
+  }
+}
 
 export function createStudioState(options: {
   baseUrl: string;
@@ -157,38 +234,111 @@ export function createStudioState(options: {
   initialSpoons?: SpoonRecord[];
 }): StudioState {
   const spoons = options.initialSpoons ?? [];
-  const first = spoons[0];
+  const baseTime = Date.now();
+  const demoSpans: TraceSpan[] = options.demo
+    ? [
+        {
+          id: "demo_turn",
+          agent: "hn-launch-scout",
+          kind: "turn",
+          name: "turn",
+          status: "completed",
+          startMs: 0,
+          endMs: 1420,
+          detail: "completed",
+        },
+        {
+          id: "demo_forge",
+          agent: "hn-launch-scout",
+          kind: "tool",
+          name: "forge_spoon",
+          status: "completed",
+          startMs: 110,
+          endMs: 580,
+          detail: "created hn-launch-scout (11 files)",
+        },
+        {
+          id: "demo_verify",
+          agent: "hn-launch-scout",
+          kind: "tool",
+          name: "verify_spoon",
+          status: "completed",
+          startMs: 610,
+          endMs: 920,
+          detail: "all checks passed",
+        },
+        {
+          id: "demo_approve",
+          agent: "hn-launch-scout",
+          kind: "approval",
+          name: "ship_spoon",
+          status: "completed",
+          startMs: 940,
+          endMs: 1380,
+          detail: "approved",
+        },
+      ]
+    : [];
+
+  const demoLogs: LogEntry[] = options.demo
+    ? [
+        {
+          id: "dlog1",
+          at: nowClock(),
+          agent: "hn-launch-scout",
+          level: "info",
+          event: "forge_spoon",
+          detail: "generated blueprint & sandbox files",
+        },
+        {
+          id: "dlog2",
+          at: nowClock(),
+          agent: "hn-launch-scout",
+          level: "info",
+          event: "verify_spoon",
+          detail: "sandbox syntax checks passed",
+        },
+        {
+          id: "dlog3",
+          at: nowClock(),
+          agent: "hn-launch-scout",
+          level: "info",
+          event: "ship_spoon",
+          detail: "activated live via spoon_runner",
+        },
+      ]
+    : [];
+
   return {
-    tab: "forge",
+    tab: "chat",
     baseUrl: options.baseUrl,
     connection: options.demo ? "demo" : "connecting",
-    connectionDetail: options.demo ? "Offline showcase mode" : `Connecting to ${options.baseUrl}`,
+    connectionDetail: options.demo ? "demo" : options.baseUrl,
     sessionId: null,
     status: null,
     spoons,
-    activeSlug: first?.slug ?? null,
-    selectedSlug: first?.slug ?? "",
-    selectedFile: first?.files[0]?.path ?? "",
+    chatTarget: null,
+    inspectedAgent: spoons[0]?.slug ?? "builder",
+    selectedSpanIndex: 0,
     messages: [
       {
         id: "welcome",
-        role: "blacksmith",
-        at: new Date().toISOString(),
-        body: [
-          "## Welcome to **Forging Spoons**",
-          "",
-          "Tell me what kind of Vercel `eve` agent you want — I'll **forge** its files, **verify** it inside a Sandbox, pause for your **approval** (here or via Photon iMessage 👍 tapback), and **ship** it.",
-          "",
-          "Try pressing **`Ctrl+1`** for an instant starter prompt, or type your own below.",
-        ].join("\n"),
+        role: "agent",
+        sender: "builder",
+        at: -10_000,
+        body: "Describe an agent to build, or press **Tab** to open **Agents** and talk directly to one you already created.",
       },
     ],
     streamingParts: {},
     activePartId: null,
     draft: "",
     busy: false,
-    activityText: "Idle — anvil ready",
-    spans: [],
+    busySince: 0,
+    runningTool: null,
+    editedAt: 0,
+    traceOriginMs: baseTime,
+    spans: demoSpans,
+    logs: demoLogs,
     pendingApproval: null,
     approvalChoice: "approve",
     toast: "",
@@ -203,26 +353,52 @@ export function setToast(state: StudioState, message: string): void {
   state.toastAt = Date.now();
 }
 
+function pushLog(
+  state: StudioState,
+  level: LogEntry["level"],
+  event: string,
+  detail: string,
+): void {
+  const agent = state.chatTarget ?? "builder";
+  state.logs.unshift({
+    id: `log_${Date.now()}_${state.logs.length}`,
+    at: nowClock(),
+    agent,
+    level,
+    event,
+    detail,
+  });
+  if (state.logs.length > 150) state.logs.pop();
+}
+
 export function applyStreamEvent(
   state: StudioState,
   event: StreamEvent,
-  onSpillRefresh?: () => void,
+  onRefreshNeeded?: () => void,
 ): void {
   const data = event.data;
+  const agent = state.chatTarget ?? "builder";
+  const now = Date.now();
 
   switch (event.type) {
     case "turn.started": {
+      if (state.spans.length === 0) {
+        state.traceOriginMs = now;
+      }
       state.busy = true;
-      state.activityText = "Blacksmith is thinking…";
+      state.busySince = now;
+      state.runningTool = null;
       state.spans.unshift({
         id: String(data.turnId ?? `turn_${event.line}`),
+        agent,
         kind: "turn",
-        name: "Blacksmith turn",
+        name: agent === "builder" ? "builder.turn" : `${agent}.turn`,
         status: "running",
-        startedAt: Date.now(),
-        detail: "Reasoning & planning",
+        startMs: Math.max(0, now - state.traceOriginMs),
+        detail: "running",
       });
-      if (state.spans.length > 60) state.spans.pop();
+      if (state.spans.length > 80) state.spans.pop();
+      pushLog(state, "info", "turn.started", `target=${agent}`);
       break;
     }
 
@@ -232,7 +408,6 @@ export function applyStreamEvent(
       if (!delta) break;
       state.streamingParts[partId] = (state.streamingParts[partId] ?? "") + delta;
       state.activePartId = partId;
-      state.activityText = "Streaming reply…";
       break;
     }
 
@@ -247,9 +422,10 @@ export function applyStreamEvent(
       if (kind === "text" && value.trim().length > 0 && (phase === "reply" || phase === "narration")) {
         state.messages.push({
           id: `${partId}_${event.line}`,
-          role: "blacksmith",
+          role: "agent",
+          sender: agent,
           body: value.trim(),
-          at: event.at,
+          at: now,
         });
       }
       break;
@@ -264,16 +440,22 @@ export function applyStreamEvent(
           data.toolName ??
           "tool",
       );
-      state.activityText = `Running ${name}…`;
+      const inputObj = data.input as Record<string, unknown> | undefined;
+      const slugFromInput =
+        inputObj && typeof inputObj.slug === "string" ? inputObj.slug : undefined;
+      const spanAgent = slugFromInput ?? agent;
+      state.runningTool = name;
       state.spans.unshift({
         id: callId,
-        kind: cap?.kind === "agent" ? "task" : "tool",
+        agent: spanAgent,
+        kind: cap?.kind === "agent" || name === "spoon_runner" ? "agent" : "tool",
         name,
         status: "running",
-        startedAt: Date.now(),
+        startMs: Math.max(0, now - state.traceOriginMs),
         detail: summarizeJson(data.input),
       });
-      if (state.spans.length > 60) state.spans.pop();
+      if (state.spans.length > 80) state.spans.pop();
+      pushLog(state, "info", name, summarizeJson(data.input) || "started");
       break;
     }
 
@@ -284,19 +466,23 @@ export function applyStreamEvent(
       if (span) {
         span.status =
           outcome === "failed" ? "failed" : outcome === "rejected" ? "rejected" : "completed";
-        span.durationMs = Date.now() - span.startedAt;
-        if (outcome === "completed") {
-          span.detail = summarizeJson(data.output) || span.detail;
-        } else {
-          span.detail = outcome;
-        }
+        span.endMs = Math.max(span.startMs + 1, now - state.traceOriginMs);
+        const detail = outcome === "completed" ? summarizeJson(data.output) || "ok" : outcome;
+        span.detail = detail;
+        if (state.runningTool === span.name) state.runningTool = null;
+        pushLog(
+          state,
+          outcome === "failed" ? "error" : outcome === "rejected" ? "warn" : "info",
+          `${span.name} (${formatDuration(span.endMs - span.startMs)})`,
+          detail,
+        );
         if (
           span.name === "forge_spoon" ||
           span.name === "verify_spoon" ||
           span.name === "ship_spoon" ||
           span.name === "activate_spoon"
         ) {
-          onSpillRefresh?.();
+          onRefreshNeeded?.();
         }
       }
       break;
@@ -307,7 +493,7 @@ export function applyStreamEvent(
       const req = (data.request as Record<string, unknown>) ?? {};
       const kind = String(req.kind ?? "approval");
       const prompt = String(
-        req.prompt ?? req.question ?? `Approve ${String(req.toolName ?? "tool call")}?`,
+        req.prompt ?? req.question ?? `Approve ${String(req.toolName ?? "action")}?`,
       );
       state.pendingApproval = {
         interactionId,
@@ -317,15 +503,16 @@ export function applyStreamEvent(
         toolInput: req.toolInput !== undefined ? summarizeJson(req.toolInput) : undefined,
       };
       state.approvalChoice = "approve";
-      state.activityText = "Paused — awaiting human approval";
       state.spans.unshift({
         id: interactionId || `hitl_${event.line}`,
+        agent,
         kind: "approval",
-        name: String(req.toolName ?? "HITL Approval"),
+        name: String(req.toolName ?? "approval"),
         status: "paused",
-        startedAt: Date.now(),
+        startMs: Math.max(0, now - state.traceOriginMs),
         detail: prompt,
       });
+      pushLog(state, "warn", "approval.opened", prompt);
       break;
     }
 
@@ -338,10 +525,10 @@ export function applyStreamEvent(
       const span = state.spans.find((s) => s.id === interactionId);
       if (span) {
         span.status = outcome === "denied" ? "rejected" : "completed";
-        span.durationMs = Date.now() - span.startedAt;
+        span.endMs = Math.max(span.startMs + 1, now - state.traceOriginMs);
         span.detail = outcome;
       }
-      state.activityText = `Approval ${outcome} — resuming…`;
+      pushLog(state, outcome === "denied" ? "warn" : "info", "approval.settled", outcome);
       break;
     }
 
@@ -365,26 +552,29 @@ export function applyStreamEvent(
             : "";
       const isFailure = outcome === "failed" || outcome === "errored" || Boolean(errObj);
       state.busy = false;
-      state.activityText = isFailure
-        ? "Turn failed — see transcript"
-        : "Idle — anvil ready";
+      state.runningTool = null;
+
       const span = state.spans.find((s) => s.id === turnId);
       if (span) {
         span.status = isFailure ? "failed" : "completed";
-        span.durationMs = Date.now() - span.startedAt;
+        span.endMs = Math.max(span.startMs + 1, now - state.traceOriginMs);
         span.detail = errMsg ? errMsg.slice(0, 72) : outcome;
       }
       if (isFailure) {
         const hint =
-          errObj && typeof errObj.hint === "string" ? `\n\nHint: ${errObj.hint}` : "";
+          errObj && typeof errObj.hint === "string" ? `\n\n${errObj.hint}` : "";
         state.messages.push({
-          id: `turn_err_${event.line}_${Date.now()}`,
-          role: "system",
-          at: event.at,
-          body: `**Turn failed (${outcome}):** ${errMsg || "Check server logs for details."}${hint}`,
+          id: `turn_err_${event.line}_${now}`,
+          role: "error",
+          sender: "error",
+          at: now,
+          body: `${errMsg || "Turn failed."}${hint}`,
         });
+        pushLog(state, "error", "turn.failed", errMsg || outcome);
+      } else {
+        pushLog(state, "info", "turn.settled", outcome);
       }
-      onSpillRefresh?.();
+      onRefreshNeeded?.();
       break;
     }
 
@@ -393,17 +583,19 @@ export function applyStreamEvent(
       const errObj = data.error as Record<string, unknown> | undefined;
       if (outcome === "failed" || errObj) {
         state.busy = false;
+        state.runningTool = null;
         const msg =
           errObj && typeof errObj.message === "string"
             ? errObj.message
             : "Session ended with an error.";
-        state.activityText = "Session failed";
         state.messages.push({
-          id: `sess_err_${event.line}_${Date.now()}`,
-          role: "system",
-          at: event.at,
-          body: `**Session error:** ${msg}`,
+          id: `sess_err_${event.line}_${now}`,
+          role: "error",
+          sender: "error",
+          at: now,
+          body: msg,
         });
+        pushLog(state, "error", "session.ended", msg);
       }
       break;
     }
@@ -414,233 +606,319 @@ function summarizeJson(value: unknown): string {
   if (value === undefined || value === null) return "";
   try {
     const raw = typeof value === "string" ? value : JSON.stringify(value);
-    return raw.length > 72 ? `${raw.slice(0, 69)}…` : raw;
+    return raw.length > 76 ? `${raw.slice(0, 73)}…` : raw;
   } catch {
     return "";
   }
 }
 
-function formatDuration(ms?: number): string {
-  if (ms === undefined) return "…";
-  if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+interface RenderedRow {
+  line: Line;
+  code: boolean;
 }
 
 let cachedMd: ReturnType<typeof createMarkdown> | null = null;
 
-function buildTranscriptLines(frame: Frame, state: StudioState, width: number): Line[] {
+function markdownRows(frame: Frame, body: string, columns: number): RenderedRow[] {
   const md = cachedMd ?? createMarkdown(frame.styles, FORGE_THEME);
   cachedMd = md;
+  const codeStyle = frame.styles.style(FORGE_THEME.code);
+  const rawLines = md.lines(body, Math.max(16, columns));
+  const inCode = rawLines.map((line) => {
+    const [indent, only] = line;
+    return (
+      line.length === 2 &&
+      indent?.style === 0 &&
+      indent.text === "  " &&
+      only?.style === codeStyle
+    );
+  });
 
-  const youTag = frame.styles.style({ fg: BLUE, bg: BG, bold: true });
-  const smithTag = frame.styles.style({ fg: AMBER, bg: BG, bold: true });
-  const sysTag = frame.styles.style({ fg: MUTED, bg: BG });
-  const textStyle = frame.styles.style({ fg: FG, bg: BG });
+  const rows: RenderedRow[] = [];
+  rawLines.forEach((line, idx) => {
+    const blankInCode =
+      line.length === 1 &&
+      line[0]?.style === 0 &&
+      line[0].text === "  " &&
+      rows[rows.length - 1]?.code === true;
+    const here = inCode[idx] === true || blankInCode;
+    const before = idx > 0 && (inCode[idx - 1] === true || rows[rows.length - 1]?.code === true);
+    if (here && !before) rows.push({ line: [], code: true });
+    if (!here && before && rows[rows.length - 1]?.code === true) rows.push({ line: [], code: true });
+    rows.push({
+      line: inCode[idx] === true ? [{ text: line[1]?.text ?? "", style: frame.styles.style({ fg: FG, bg: PANEL }) }] : here ? [] : line,
+      code: here,
+    });
+  });
+  if (rows[rows.length - 1]?.code === true) rows.push({ line: [], code: true });
+  return rows;
+}
 
-  const lines: Line[] = [];
+function buildChatRows(frame: Frame, state: StudioState, width: number): RenderedRow[] {
+  const styles = frame.styles;
+  const muted = styles.style({ fg: MUTED, bg: BG });
+  const accent = styles.style({ fg: ACCENT, bg: BG, bold: true });
+  const red = styles.style({ fg: RED, bg: BG });
+  const plain = styles.style({ fg: FG, bg: BG });
+  const rows: RenderedRow[] = [];
   const safeWidth = Math.max(16, width);
 
   for (const msg of state.messages) {
     if (msg.role === "you") {
-      lines.push([{ text: "YOU", style: youTag }]);
-    } else if (msg.role === "blacksmith") {
-      lines.push([{ text: "⚒ BLACKSMITH", style: smithTag }]);
-    } else {
-      lines.push([{ text: "· SYSTEM", style: sysTag }]);
-    }
-
-    if (msg.role === "you") {
+      rows.push({ line: [{ text: "you", style: muted }], code: false });
+      const shown = easeOut(Math.max(0, Math.min(1, (Date.now() - msg.at) / 180)));
+      const bodyStyle = styles.style({ fg: mixHex(MUTED, FG, shown), bg: BG });
       for (const rawLine of msg.body.split("\n")) {
         const wrapped = wrap(rawLine, safeWidth);
         for (const piece of wrapped.length > 0 ? wrapped : [""]) {
-          lines.push([{ text: piece, style: textStyle }]);
+          rows.push({ line: [{ text: piece, style: bodyStyle }], code: false });
         }
       }
-    } else {
-      for (const rendered of md.lines(msg.body, safeWidth)) {
-        lines.push(rendered);
+      rows.push({ line: [], code: false });
+    } else if (msg.role === "error") {
+      rows.push({ line: [{ text: "error", style: red }], code: false });
+      for (const rawLine of msg.body.split("\n")) {
+        const wrapped = wrap(rawLine, safeWidth);
+        for (const piece of wrapped.length > 0 ? wrapped : [""]) {
+          rows.push({ line: [{ text: piece, style: red }], code: false });
+        }
       }
+      rows.push({ line: [], code: false });
+    } else {
+      const isForged = msg.sender !== "builder";
+      rows.push({
+        line: [{ text: msg.sender, style: isForged ? accent : muted }],
+        code: false,
+      });
+      rows.push(...markdownRows(frame, msg.body, safeWidth));
+      rows.push({ line: [], code: false });
     }
-    lines.push([]);
   }
 
-  if (state.activePartId && state.streamingParts[state.activePartId]) {
-    const partial = state.streamingParts[state.activePartId] ?? "";
-    lines.push([{ text: "⚒ BLACKSMITH · streaming", style: smithTag }]);
-    for (const rendered of md.lines(partial, safeWidth)) {
-      lines.push(rendered);
+  if (state.busy) {
+    const responder = state.chatTarget ?? "builder";
+    const isForged = responder !== "builder";
+    rows.push({
+      line: [{ text: responder, style: isForged ? accent : muted }],
+      code: false,
+    });
+
+    if (state.activePartId && state.streamingParts[state.activePartId]) {
+      rows.push(...markdownRows(frame, state.streamingParts[state.activePartId] ?? "", safeWidth));
+    } else if (state.runningTool) {
+      rows.push({
+        line: [
+          { text: "· ", style: styles.style({ fg: ACCENT, bg: BG }) },
+          { text: state.runningTool, style: plain },
+        ],
+        code: false,
+      });
+    } else {
+      // Shimmer "Thinking" from tui-sdk assistant.ts
+      const word = "Thinking";
+      const elapsed = Math.max(0, Date.now() - state.busySince);
+      const pos = ((elapsed / 900) % 1) * (word.length + 8) - 4;
+      const shimmer: Line = [];
+      for (let i = 0; i < word.length; i++) {
+        const near = Math.max(0, 1 - Math.abs(i - pos) / 4);
+        const lit = near * near * (3 - 2 * near);
+        shimmer.push({
+          text: word.charAt(i),
+          style: styles.style({ fg: mixHex(MUTED, FG, lit), bg: BG }),
+        });
+      }
+      rows.push({ line: shimmer, code: false });
     }
-    lines.push([]);
+    rows.push({ line: [], code: false });
   }
 
-  return lines;
+  return rows;
 }
 
 export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbacks): void {
   const styles = frame.styles;
   const base = styles.style({ fg: FG, bg: BG });
-  const muted = styles.style({ fg: MUTED, bg: BG });
+  const strong = styles.style({ fg: "#ffffff", bg: BG, bold: true });
   const second = styles.style({ fg: SECOND, bg: BG });
-  const panelStyle = styles.style({ fg: FG, bg: PANEL });
+  const muted = styles.style({ fg: MUTED, bg: BG });
+  const faint = styles.style({ fg: FAINT, bg: BG });
+  const accent = styles.style({ fg: ACCENT, bg: BG, bold: true });
+  const green = styles.style({ fg: GREEN, bg: BG });
+  const red = styles.style({ fg: RED, bg: BG });
   const raised = styles.style({ fg: FG, bg: RAISED });
-  const amberBold = styles.style({ fg: AMBER, bg: BG, bold: true });
-  const emberStyle = styles.style({ fg: EMBER, bg: BG, bold: true });
-  const greenStyle = styles.style({ fg: GREEN, bg: BG });
-  const blueStyle = styles.style({ fg: BLUE, bg: BG });
-  const redStyle = styles.style({ fg: RED, bg: BG });
+  const raisedMuted = styles.style({ fg: MUTED, bg: RAISED });
+  const panel = styles.style({ fg: FG, bg: PANEL });
 
   fill(frame.cells, frame.rect, base);
 
-  const [headerRect, navRect, ruleRect, mainRect, footerRect] = split(frame.rect, "rows", [
-    1,
-    1,
-    1,
-    -1,
-    1,
-  ]);
-  if (!headerRect || !navRect || !ruleRect || !mainRect || !footerRect) return;
-
-  // Header bar with live spark indicator
-  const spark = state.busy
-    ? SPARKS[Math.floor((frame.time / 120) % SPARKS.length)] ?? "⚒"
-    : "⚒";
-  if (state.busy || (state.toast && Date.now() - state.toastAt < 3500)) {
+  if (state.busy || (state.toast && Date.now() - state.toastAt < 3000)) {
     frame.animate();
   }
 
-  let hx = text(frame, 1, headerRect.y, `${spark} `, state.busy ? emberStyle : amberBold);
-  hx = text(frame, hx, headerRect.y, "FORGING SPOONS", amberBold);
-  hx = text(frame, hx, headerRect.y, "  eve meta-agent studio", muted);
+  const columns = frame.rect.columns;
+  const rows = frame.rect.rows;
+  const margin = 2;
+  const width = Math.max(20, columns - margin * 2);
 
-  const connDot =
+  // Header row (y = 1) — clean, minimal, unmistakable active target
+  let hx = text(frame, margin, 1, "forging spoons", strong);
+  hx += 3;
+
+  const chatLabel = "Chat";
+  const agentsLabel =
+    state.spoons.length > 0 ? `Agents (${state.spoons.length})` : "Agents";
+
+  text(frame, hx, 1, chatLabel, state.tab === "chat" ? strong : muted);
+  const agentsX = hx + chatLabel.length + 3;
+  text(frame, agentsX, 1, agentsLabel, state.tab === "agents" ? strong : muted);
+
+  // Right side of header: active chat target + connection status
+  const envLabel =
     state.connection === "connected"
-      ? { label: `● ${state.status?.runtime === "vercel" ? "VERCEL" : "LOCAL"}`, style: greenStyle }
+      ? state.status?.runtime === "vercel"
+        ? "vercel"
+        : "local"
       : state.connection === "demo"
-        ? { label: "● DEMO", style: amberBold }
+        ? "demo"
         : state.connection === "error"
-          ? { label: "● OFFLINE", style: redStyle }
-          : { label: "◌ CONNECTING", style: blueStyle };
-
-  const photonLabel = state.status?.photon.configured ? "iMessage: ON" : "iMessage: setup";
-  const rightMeta = `${connDot.label}  ·  ${photonLabel}  ·  ${state.spoons.length} spoon${state.spoons.length === 1 ? "" : "s"}`;
-  const rx = Math.max(hx + 2, frame.rect.columns - rightMeta.length - 1);
-  if (rx + connDot.label.length < frame.rect.columns) {
-    let cur = text(frame, rx, headerRect.y, connDot.label, connDot.style, headerRect);
-    cur = text(frame, cur, headerRect.y, "  ·  ", muted, headerRect);
-    cur = text(
-      frame,
-      cur,
-      headerRect.y,
-      photonLabel,
-      state.status?.photon.configured ? greenStyle : muted,
-      headerRect,
-    );
-    text(
-      frame,
-      cur,
-      headerRect.y,
-      `  ·  ${state.spoons.length} spoon${state.spoons.length === 1 ? "" : "s"}`,
-      second,
-      headerRect,
-    );
+          ? "offline"
+          : "connecting";
+  const dotStyle =
+    state.connection === "connected"
+      ? green
+      : state.connection === "error"
+        ? red
+        : muted;
+  const targetName = state.chatTarget ?? "builder";
+  const rightTextLen = targetName.length + 3 + 2 + envLabel.length;
+  const rx = columns - margin - rightTextLen;
+  if (rx > agentsX + agentsLabel.length + 2) {
+    let cur = text(frame, rx, 1, targetName, state.chatTarget ? accent : second);
+    cur = text(frame, cur, 1, " · ", faint);
+    cur = text(frame, cur, 1, "● ", dotStyle);
+    text(frame, cur, 1, envLabel, muted);
   }
 
-  // Tabs row
-  Tabs.Root(
-    frame,
-    {
-      id: "studio-tabs",
-      label: "Views",
-      value: state.tab,
-      items: [
-        { value: "forge", label: "1 Forge" },
-        { value: "spoons", label: `2 Spoons (${state.spoons.length})` },
-        { value: "trace", label: `3 Trace (${state.spans.length})` },
-      ],
-      onValueChange: (val) => {
-        if (val === "forge" || val === "spoons" || val === "trace") {
-          state.tab = val;
-        }
-      },
-    },
-    (root) => {
-      Tabs.List(root, { x: 1, y: navRect.y, columns: Math.min(52, frame.rect.columns - 2), rows: 1 });
-    },
-  );
+  // Body area: y = 3 .. rows - 2
+  const bodyRect: Rect = { x: margin, y: 3, columns: width, rows: Math.max(4, rows - 4) };
 
-  // Activity status on the right of tabs row
-  const actText = state.activityText.slice(0, Math.max(0, frame.rect.columns - 56));
-  if (actText.length > 0 && frame.rect.columns > 60) {
-    text(
-      frame,
-      frame.rect.columns - actText.length - 1,
-      navRect.y,
-      actText,
-      state.pendingApproval ? blueStyle : state.busy ? emberStyle : muted,
-      navRect,
-    );
-  }
-
-  text(frame, 0, ruleRect.y, "─".repeat(frame.rect.columns), styles.style({ fg: BORDER, bg: BG }));
-
-  // Render active tab
-  if (state.tab === "forge") {
-    renderForgeTab(frame, mainRect, state, cb, {
+  if (state.tab === "chat") {
+    renderChatView(frame, bodyRect, state, cb, {
+      base,
+      strong,
       muted,
-      second,
-      panelStyle,
+      faint,
+      accent,
       raised,
-      amberBold,
-      greenStyle,
-      blueStyle,
+      raisedMuted,
+      panel,
     });
-  } else if (state.tab === "spoons") {
-    renderSpoonsTab(frame, mainRect, state, cb, {
-      muted,
-      second,
-      panelStyle,
-      amberBold,
-      greenStyle,
-      blueStyle,
-      redStyle,
-    });
+    // Focus sentinel for Tab → Agents (and clickable label in header)
+    Button.Root(
+      frame,
+      {
+        id: "tab-to-agents",
+        label: agentsLabel,
+        onFocus: () => {
+          state.tab = "agents";
+          frame.animate();
+        },
+        onPress: () => {
+          state.tab = "agents";
+          frame.animate();
+        },
+      },
+      (btn) =>
+        Button.Content(
+          btn,
+          { x: agentsX, y: 1, columns: agentsLabel.length, rows: 1 },
+          () => {
+            text(frame, agentsX, 1, agentsLabel, muted);
+          },
+        ),
+    );
   } else {
-    renderTraceTab(frame, mainRect, state, {
-      muted,
+    renderAgentsView(frame, bodyRect, state, cb, {
+      base,
+      strong,
       second,
-      panelStyle,
-      amberBold,
-      greenStyle,
-      blueStyle,
+      muted,
+      faint,
+      accent,
+      green,
+      red,
+      panel,
     });
+    // Focus sentinel for Tab → Chat (and clickable label in header)
+    Button.Root(
+      frame,
+      {
+        id: "tab-to-chat",
+        label: chatLabel,
+        onFocus: () => {
+          state.tab = "chat";
+          frame.animate();
+        },
+        onPress: () => {
+          state.tab = "chat";
+          frame.animate();
+        },
+      },
+      (btn) =>
+        Button.Content(
+          btn,
+          { x: hx, y: 1, columns: chatLabel.length, rows: 1 },
+          () => {
+            text(frame, hx, 1, chatLabel, muted);
+          },
+        ),
+    );
   }
 
-  // Footer bar
-  if (state.toast && Date.now() - state.toastAt < 3500) {
-    text(frame, 1, footerRect.y, `✓ ${state.toast}`, greenStyle, footerRect);
+  // Footer row (y = rows - 1)
+  const footerY = rows - 1;
+  if (state.toast && Date.now() - state.toastAt < 3000) {
+    text(frame, margin, footerY, state.toast, green);
+  } else if (state.tab === "chat") {
+    let fx = text(frame, margin, footerY, "tab", muted);
+    fx = text(frame, fx, footerY, " agents   ", faint);
+    fx = text(frame, fx, footerY, "enter", muted);
+    fx = text(frame, fx, footerY, " send   ", faint);
+    if (state.chatTarget) {
+      fx = text(frame, fx, footerY, "esc", muted);
+      fx = text(frame, fx, footerY, " back to builder   ", faint);
+    }
+    fx = text(frame, fx, footerY, "ctrl+c", muted);
+    text(frame, fx, footerY, " quit", faint);
   } else {
-    const hints =
-      state.tab === "forge"
-        ? "enter send · ctrl+1..3 starter · F1/F2/F3 tabs · ctrl+r refresh · ctrl+c quit"
-        : state.tab === "spoons"
-          ? "↑↓ select · enter activate · ctrl+t test-drive · F1/F2/F3 tabs · ctrl+r refresh · ctrl+c quit"
-          : "↑↓ inspect spans · F1/F2/F3 tabs · ctrl+r refresh · ctrl+c quit";
-    text(frame, 1, footerRect.y, hints, muted, footerRect);
+    let fx = text(frame, margin, footerY, "tab", muted);
+    fx = text(frame, fx, footerY, " chat   ", faint);
+    fx = text(frame, fx, footerY, "enter", muted);
+    fx = text(frame, fx, footerY, " chat with agent   ", faint);
+    fx = text(frame, fx, footerY, "[ ]", muted);
+    fx = text(frame, fx, footerY, " inspect span   ", faint);
+    fx = text(frame, fx, footerY, "ctrl+c", muted);
+    text(frame, fx, footerY, " quit", faint);
   }
 
-  if (state.tokensIn + state.tokensOut > 0 && frame.rect.columns > 72) {
-    const tok = `tokens ${state.tokensIn}→${state.tokensOut}`;
-    text(frame, frame.rect.columns - tok.length - 1, footerRect.y, tok, muted, footerRect);
+  if (state.tokensIn + state.tokensOut > 0 && columns > 68) {
+    const tok = `${state.tokensIn + state.tokensOut} tokens`;
+    text(frame, columns - margin - tok.length, footerY, tok, faint);
   }
 
-  // HITL Approval Dialog overlay
+  // HITL Approval Dialog
   const approval = state.pendingApproval;
   Dialog.Root(
     frame,
     {
       id: "hitl-approval",
       open: approval !== null,
-      title: " ⚒ Human Approval Required ",
+      title: " Approval required ",
       onOpenChange: (open) => {
         if (!open && state.pendingApproval) {
           const id = state.pendingApproval.interactionId;
@@ -650,36 +928,22 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
       },
     },
     (root) => {
-      const boxWidth = Math.min(64, Math.max(36, frame.rect.columns - 4));
-      const boxHeight = 12;
-      Dialog.Content(root, center(frame.rect, boxWidth, boxHeight), (content) => {
+      const boxW = Math.min(60, Math.max(36, columns - 6));
+      Dialog.Content(root, center(frame.rect, boxW, 11), (content) => {
         if (!approval) return;
-        const inner = {
+        const inner: Rect = {
           x: content.rect.x + 1,
           y: content.rect.y,
           columns: Math.max(10, content.rect.columns - 2),
           rows: content.rect.rows,
         };
-        text(
-          frame,
-          inner.x,
-          inner.y,
-          approval.toolName ? `Tool: ${approval.toolName}` : `Kind: ${approval.kind}`,
-          amberBold,
-          inner,
-        );
+        if (approval.toolName) {
+          text(frame, inner.x, inner.y, approval.toolName, strong, inner);
+        }
         text(frame, inner.x, inner.y + 1, approval.prompt, base, inner);
         if (approval.toolInput) {
           text(frame, inner.x, inner.y + 2, approval.toolInput, muted, inner);
         }
-        text(
-          frame,
-          inner.x,
-          inner.y + 4,
-          "Approve here or tap 👍 / 👎 on Photon iMessage:",
-          second,
-          inner,
-        );
         Listbox.Root(
           frame,
           {
@@ -687,8 +951,8 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
             label: "Approval Decision",
             autoFocus: true,
             items: [
-              { value: "approve", label: "✓ Approve & Ship Spoon" },
-              { value: "deny", label: "✕ Deny" },
+              { value: "approve", label: "Approve" },
+              { value: "deny", label: "Deny" },
             ],
             highlighted: state.approvalChoice,
             onHighlight: (val) => {
@@ -703,67 +967,50 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
           (menu) =>
             Listbox.Content(menu, {
               x: inner.x,
-              y: inner.y + 6,
+              y: inner.y + 4,
               columns: inner.columns,
               rows: 2,
             }),
         );
-        text(frame, inner.x, inner.y + 9, "enter confirms · esc denies", muted, inner);
+        text(frame, inner.x, inner.y + 7, "enter confirms · esc denies · or 👍 / 👎 on iMessage", faint, inner);
       });
     },
   );
 }
 
-function renderForgeTab(
+function renderChatView(
   frame: Frame,
-  rect: { x: number; y: number; columns: number; rows: number },
+  rect: Rect,
   state: StudioState,
   cb: StudioCallbacks,
   palette: {
+    base: number;
+    strong: number;
     muted: number;
-    second: number;
-    panelStyle: number;
+    faint: number;
+    accent: number;
     raised: number;
-    amberBold: number;
-    greenStyle: number;
-    blueStyle: number;
+    raisedMuted: number;
+    panel: number;
   },
 ): void {
-  const wide = rect.columns >= 94;
-  const [chatArea, sideArea] = wide
-    ? split(rect, "columns", [-1, 34], 1)
-    : [rect, undefined];
-  if (!chatArea) return;
-
-  const composerRows = 4;
-  const [logRect, , composerRect] = split(chatArea, "rows", [-1, 1, composerRows]);
-  if (!logRect || !composerRect) return;
-
-  // Draw Composer FIRST so Textarea takes default focus!
-  const composerBox = {
-    x: composerRect.x + 1,
-    y: composerRect.y,
-    columns: Math.max(12, composerRect.columns - 2),
-    rows: composerRect.rows,
-  };
-  fill(frame.cells, composerBox, palette.raised);
-  text(
-    frame,
-    composerBox.x + 1,
-    composerBox.y + 1,
-    "›",
-    frame.styles.style({ fg: AMBER, bg: RAISED, bold: true }),
-  );
+  const prefix = state.chatTarget ? `${state.chatTarget} › ` : "› ";
+  const prefixStyle = frame.styles.style({
+    fg: state.chatTarget ? ACCENT : SECOND,
+    bg: RAISED,
+    bold: Boolean(state.chatTarget),
+  });
 
   Textarea.Root(
     frame,
     {
-      id: "forge-prompt",
-      label: "Forge Prompt",
+      id: "composer",
+      label: "Message",
       autoFocus: state.pendingApproval === null,
       value: state.draft,
       onValueChange: (value) => {
         state.draft = value;
+        state.editedAt = Date.now();
       },
       onSubmit: (value) => {
         const trimmed = value.trim();
@@ -773,409 +1020,369 @@ function renderForgeTab(
       },
     },
     (root) => {
+      const fieldCols = Math.max(10, rect.columns - prefix.length - 4);
+      const fieldRows = Math.min(5, Math.max(1, root.api.rows(fieldCols)));
+      const stripRows = fieldRows + 2;
+      const strip: Rect = {
+        x: rect.x,
+        y: rect.y + rect.rows - stripRows,
+        columns: rect.columns,
+        rows: stripRows,
+      };
+      fill(frame.cells, strip, palette.raised);
+      text(frame, strip.x + 2, strip.y + 1, prefix, prefixStyle);
       Textarea.Field(root, {
-        x: composerBox.x + 3,
-        y: composerBox.y + 1,
-        columns: Math.max(8, composerBox.columns - 5),
-        rows: Math.max(1, composerBox.rows - 2),
+        x: strip.x + 2 + prefix.length,
+        y: strip.y + 1,
+        columns: fieldCols,
+        rows: fieldRows,
       });
+
       if (state.draft.length === 0) {
+        const placeholder = state.chatTarget
+          ? `Message ${state.chatTarget} (esc to return to builder)`
+          : "Ask to build an agent, or press Tab to open Agents";
         text(
           frame,
-          composerBox.x + 4,
-          composerBox.y + 1,
-          "Describe an eve agent to forge… (or /new, /refresh, /spoons)",
-          frame.styles.style({ fg: MUTED, bg: RAISED }),
-          composerBox,
+          strip.x + 3 + prefix.length,
+          strip.y + 1,
+          placeholder,
+          palette.raisedMuted,
+          strip,
         );
       }
+
+      const transcriptRect: Rect = {
+        x: rect.x,
+        y: rect.y,
+        columns: rect.columns,
+        rows: Math.max(1, strip.y - rect.y - 1),
+      };
+      const rows = buildChatRows(frame, state, transcriptRect.columns - 2);
+      ScrollArea.Root(
+        frame,
+        {
+          id: "transcript",
+          label: "Transcript",
+          tabIndex: -1,
+          total: rows.length,
+          stickToEnd: true,
+        },
+        (area) =>
+          ScrollArea.Viewport(area, transcriptRect, (viewport) => {
+            const offset = viewport.api.offset();
+            const vr = viewport.rect;
+            for (let r = 0; r < vr.rows && offset + r < rows.length; r++) {
+              const item = rows[offset + r];
+              if (!item) continue;
+              const y = vr.y + r;
+              let x = vr.x;
+              if (item.code) {
+                fill(frame.cells, { x, y, columns: vr.columns, rows: 1 }, palette.panel);
+                x += 2;
+              }
+              for (const span of item.line) {
+                x = text(frame, x, y, span.text, span.style, vr);
+              }
+            }
+          }),
+      );
     },
   );
-
-  // Transcript ScrollArea
-  const transcriptRect = {
-    x: logRect.x + 1,
-    y: logRect.y,
-    columns: Math.max(16, logRect.columns - 2),
-    rows: logRect.rows,
-  };
-  const renderedLines = buildTranscriptLines(frame, state, transcriptRect.columns - 2);
-  ScrollArea.Root(
-    frame,
-    {
-      id: "forge-transcript",
-      label: "Blacksmith Transcript",
-      total: renderedLines.length,
-      stickToEnd: true,
-    },
-    (area) => {
-      ScrollArea.Viewport(area, transcriptRect, (view) => {
-        const offset = view.api.offset();
-        drawLines(
-          frame,
-          view.rect,
-          renderedLines.slice(offset, offset + view.rect.rows),
-        );
-      });
-    },
-  );
-
-  // Right sidebar: Anvil Status & Starters
-  if (sideArea) {
-    fill(frame.cells, sideArea, palette.panelStyle);
-    drawBox(frame.cells, sideArea, {
-      border: "rounded",
-      style: frame.styles.style({ fg: BORDER, bg: PANEL }),
-      title: " ANVIL ",
-      titleStyle: frame.styles.style({ fg: AMBER, bg: PANEL, bold: true }),
-    });
-
-    const sx = sideArea.x + 2;
-    const sw = Math.max(10, sideArea.columns - 4);
-    const clip = { x: sx, y: sideArea.y + 1, columns: sw, rows: sideArea.rows - 2 };
-    let y = sideArea.y + 2;
-
-    const active = state.spoons.find((s) => s.slug === state.activeSlug) ?? state.spoons[0];
-    text(frame, sx, y++, "ACTIVE SPOON", frame.styles.style({ fg: MUTED, bg: PANEL }), clip);
-    if (active) {
-      text(frame, sx, y++, active.name, frame.styles.style({ fg: FG, bg: PANEL, bold: true }), clip);
-      const badgeColor = STATUS_COLORS[active.status] ?? MUTED;
-      text(
-        frame,
-        sx,
-        y++,
-        `● ${active.status.toUpperCase()}  ${active.verification ? `${active.verification.passedCount}/${active.verification.totalCount}` : ""}`,
-        frame.styles.style({ fg: badgeColor, bg: PANEL }),
-        clip,
-      );
-      if (active.verification) {
-        drawMeter(
-          frame,
-          { x: sx, y: y++, columns: Math.min(sw, 26), rows: 1 },
-          active.verification.passedCount / Math.max(1, active.verification.totalCount),
-          {
-            style: frame.styles.style({ fg: GREEN, bg: PANEL }),
-            track: frame.styles.style({ fg: BORDER, bg: PANEL }),
-          },
-        );
-      }
-      if (active.deployment?.url) {
-        text(frame, sx, y++, active.deployment.url, frame.styles.style({ fg: BLUE, bg: PANEL }), clip);
-      }
-    } else {
-      text(frame, sx, y++, "None forged yet", frame.styles.style({ fg: SECOND, bg: PANEL }), clip);
-    }
-
-    y += 1;
-    text(frame, sx, y++, "QUICK FORGE (CTRL+1..3)", frame.styles.style({ fg: MUTED, bg: PANEL }), clip);
-    for (const preset of QUICK_PROMPTS) {
-      if (y >= sideArea.y + sideArea.rows - 6) break;
-      text(
-        frame,
-        sx,
-        y++,
-        `[${preset.key}] ${preset.label}`,
-        frame.styles.style({ fg: SECOND, bg: PANEL }),
-        clip,
-      );
-    }
-
-    y += 1;
-    if (y < sideArea.y + sideArea.rows - 3) {
-      text(frame, sx, y++, "RECENT ACTIVITY", frame.styles.style({ fg: MUTED, bg: PANEL }), clip);
-      for (const span of state.spans.slice(0, 5)) {
-        if (y >= sideArea.y + sideArea.rows - 1) break;
-        const c = SPAN_COLORS[span.status];
-        text(
-          frame,
-          sx,
-          y++,
-          `● ${span.name} (${formatDuration(span.durationMs)})`,
-          frame.styles.style({ fg: c, bg: PANEL }),
-          clip,
-        );
-      }
-    }
-  }
 }
 
-function renderSpoonsTab(
+function renderAgentsView(
   frame: Frame,
-  rect: { x: number; y: number; columns: number; rows: number },
+  rect: Rect,
   state: StudioState,
   cb: StudioCallbacks,
   palette: {
-    muted: number;
+    base: number;
+    strong: number;
     second: number;
-    panelStyle: number;
-    amberBold: number;
-    greenStyle: number;
-    blueStyle: number;
-    redStyle: number;
+    muted: number;
+    faint: number;
+    accent: number;
+    green: number;
+    red: number;
+    panel: number;
   },
 ): void {
-  if (state.spoons.length === 0) {
-    text(frame, rect.x + 2, rect.y + 2, "No Spoons forged yet.", palette.amberBold);
+  const [listCol, detailCol] = split(rect, "columns", [24, -1], 2);
+  if (!listCol || !detailCol) return;
+
+  const items = [
+    { value: "builder", label: state.chatTarget === null ? "● builder" : "  builder" },
+    ...state.spoons.map((s) => {
+      const activeMark = state.chatTarget === s.slug ? "● " : "  ";
+      return { value: s.slug, label: `${activeMark}${s.slug}` };
+    }),
+  ];
+
+  if (!items.some((i) => i.value === state.inspectedAgent)) {
+    state.inspectedAgent = items[0]?.value ?? "builder";
+  }
+
+  text(frame, listCol.x, listCol.y, "agents", palette.muted);
+  Listbox.Root(
+    frame,
+    {
+      id: "agents-list",
+      label: "Agents",
+      autoFocus: state.pendingApproval === null,
+      items,
+      highlighted: state.inspectedAgent,
+      onHighlight: (val) => {
+        state.inspectedAgent = val;
+        state.selectedSpanIndex = 0;
+      },
+      onValueChange: (val) => {
+        state.inspectedAgent = val;
+        state.tab = "chat";
+        cb.onTargetAgent(val === "builder" ? null : val);
+        frame.animate();
+      },
+    },
+    (root) => {
+      Listbox.Content(root, {
+        x: listCol.x,
+        y: listCol.y + 1,
+        columns: listCol.columns,
+        rows: Math.max(1, listCol.rows - 1),
+      });
+    },
+  );
+
+  // Right pane: summary header + trace timeline + logs
+  const spoon =
+    state.inspectedAgent === "builder"
+      ? null
+      : (state.spoons.find((s) => s.slug === state.inspectedAgent) ?? null);
+
+  const [summaryRect, traceRect, logsRect] = split(detailCol, "rows", [3, -1, -1], 1);
+  if (!summaryRect || !traceRect || !logsRect) return;
+
+  // Summary (2 clean lines)
+  if (spoon) {
+    const statusText =
+      spoon.status === "live" || spoon.status === "deployed"
+        ? "live"
+        : spoon.status === "verified"
+          ? "verified"
+          : "draft";
+    const statusStyle =
+      statusText === "live"
+        ? palette.green
+        : statusText === "verified"
+          ? palette.accent
+          : palette.muted;
+    let sx = text(frame, summaryRect.x, summaryRect.y, spoon.name, palette.strong, summaryRect);
+    sx = text(frame, sx, summaryRect.y, "  ", palette.muted, summaryRect);
+    text(frame, sx, summaryRect.y, `● ${statusText}`, statusStyle, summaryRect);
+    text(frame, summaryRect.x, summaryRect.y + 1, spoon.tagline, palette.second, summaryRect);
+    const toolsText = spoon.blueprint.tools.map((t) => t.name).join(", ") || "none";
+    const schedText =
+      spoon.blueprint.schedules.length > 0
+        ? ` · schedule ${spoon.blueprint.schedules[0]!.cron}`
+        : "";
     text(
       frame,
-      rect.x + 2,
-      rect.y + 4,
-      "Switch to tab 1 (F1) and ask the Blacksmith to forge an eve agent — or press Ctrl+1.",
+      summaryRect.x,
+      summaryRect.y + 2,
+      `${spoon.blueprint.model} · tools: ${toolsText}${schedText}`,
+      palette.muted,
+      summaryRect,
+    );
+  } else {
+    let sx = text(frame, summaryRect.x, summaryRect.y, "builder", palette.strong, summaryRect);
+    text(frame, sx, summaryRect.y, "  ● ready", palette.green, summaryRect);
+    text(
+      frame,
+      summaryRect.x,
+      summaryRect.y + 1,
+      "Creates, verifies, schedules, and delegates to forged eve agents.",
       palette.second,
+      summaryRect,
+    );
+    const storage = state.status?.storage ?? "local";
+    const imsg = state.status?.photon.configured ? "iMessage connected" : "iMessage not configured";
+    text(
+      frame,
+      summaryRect.x,
+      summaryRect.y + 2,
+      `${state.baseUrl} · storage: ${storage} · ${imsg}`,
+      palette.muted,
+      summaryRect,
+    );
+  }
+
+  // Trace timeline (modeled on tui-sdk trace.ts + shared/span.ts)
+  const agentSpans =
+    state.inspectedAgent === "builder"
+      ? state.spans
+      : state.spans.filter((s) => s.agent === state.inspectedAgent);
+
+  renderTraceTimeline(frame, traceRect, agentSpans, state, palette);
+
+  // Logs stream (modeled on tui-sdk logs.ts)
+  const agentLogs =
+    state.inspectedAgent === "builder"
+      ? state.logs
+      : state.logs.filter((l) => l.agent === state.inspectedAgent);
+
+  renderLogsPanel(frame, logsRect, agentLogs, palette);
+}
+
+function renderTraceTimeline(
+  frame: Frame,
+  rect: Rect,
+  spans: TraceSpan[],
+  state: StudioState,
+  palette: {
+    strong: number;
+    second: number;
+    muted: number;
+    faint: number;
+    panel: number;
+  },
+): void {
+  const ordered = [...spans].sort((a, b) => a.startMs - b.startMs);
+  const minStart = ordered.length > 0 ? Math.min(...ordered.map((s) => s.startMs)) : 0;
+  const nowRel = Math.max(1, Date.now() - state.traceOriginMs);
+  const maxEnd =
+    ordered.length > 0
+      ? Math.max(...ordered.map((s) => s.endMs ?? nowRel), minStart + 50)
+      : 1000;
+  const totalMs = Math.max(50, maxEnd - minStart);
+
+  let hx = text(frame, rect.x, rect.y, "trace", palette.muted, rect);
+  if (ordered.length > 0) {
+    text(
+      frame,
+      hx,
+      rect.y,
+      `  ${formatDuration(totalMs)} · ${ordered.length} span${ordered.length === 1 ? "" : "s"}`,
+      palette.faint,
+      rect,
+    );
+  }
+
+  if (ordered.length === 0) {
+    text(
+      frame,
+      rect.x,
+      rect.y + 2,
+      "No spans yet. Send a message to see live turn and tool traces.",
+      palette.faint,
       rect,
     );
     return;
   }
 
-  const [leftCol, rightCol] = split(rect, "columns", [28, -1], 1);
-  if (!leftCol || !rightCol) return;
+  const gutter = Math.min(18, Math.max(12, Math.floor(rect.columns * 0.25)));
+  const trackCols = Math.max(10, rect.columns - gutter);
+  const rulerY = rect.y + 1;
 
-  // Left column: Spoon roster
-  text(frame, leftCol.x + 1, leftCol.y, "FORGED SPOONS", palette.muted);
-  const selected =
-    state.spoons.find((s) => s.slug === state.selectedSlug) ?? state.spoons[0]!;
-  if (state.selectedSlug !== selected.slug) {
-    state.selectedSlug = selected.slug;
-    state.selectedFile = selected.files[0]?.path ?? "";
-  }
-
-  Listbox.Root(
-    frame,
-    {
-      id: "spoon-roster",
-      label: "Forged Spoons",
-      value: selected.slug,
-      activation: "automatic",
-      items: state.spoons.map((s) => {
-        const mark = s.slug === state.activeSlug ? "★ " : "  ";
-        const score = s.verification
-          ? ` ${s.verification.passedCount}/${s.verification.totalCount}`
-          : "";
-        return {
-          value: s.slug,
-          label: `${mark}${s.slug}${score}`,
-        };
-      }),
-      onValueChange: (val) => {
-        state.selectedSlug = val;
-        const found = state.spoons.find((s) => s.slug === val);
-        state.selectedFile = found?.files[0]?.path ?? "";
-      },
-    },
-    (root) => {
-      Listbox.Content(root, {
-        x: leftCol.x + 1,
-        y: leftCol.y + 1,
-        columns: Math.max(10, leftCol.columns - 1),
-        rows: Math.max(1, leftCol.rows - 1),
-      });
-    },
-  );
-
-  // Right column: metadata header + file picker + file preview
-  const [metaRect, filesAndCode] = split(rightCol, "rows", [6, -1], 1);
-  if (!metaRect || !filesAndCode) return;
-
-  fill(frame.cells, metaRect, palette.panelStyle);
-  const mx = metaRect.x + 2;
-  const mclip = { x: mx, y: metaRect.y, columns: Math.max(10, metaRect.columns - 4), rows: metaRect.rows };
-  const badgeColor = STATUS_COLORS[selected.status] ?? MUTED;
-  let cur = text(
-    frame,
-    mx,
-    metaRect.y + 1,
-    `${selected.name} `,
-    frame.styles.style({ fg: "#ffffff", bg: PANEL, bold: true }),
-    mclip,
-  );
-  text(
-    frame,
-    cur,
-    metaRect.y + 1,
-    `[${selected.status.toUpperCase()}]${selected.slug === state.activeSlug ? " ★ ACTIVE" : ""}`,
-    frame.styles.style({ fg: badgeColor, bg: PANEL, bold: true }),
-    mclip,
-  );
-  text(frame, mx, metaRect.y + 2, selected.tagline, frame.styles.style({ fg: SECOND, bg: PANEL }), mclip);
-  text(
-    frame,
-    mx,
-    metaRect.y + 3,
-    `Model: ${selected.blueprint.model} · Tools: ${selected.blueprint.tools.map((t) => t.name).join(", ") || "none"} · Photon: ${selected.blueprint.includePhoton ? "yes" : "no"}`,
-    frame.styles.style({ fg: MUTED, bg: PANEL }),
-    mclip,
-  );
-  const shipInfo = selected.deployment?.url
-    ? `Live: ${selected.deployment.url}`
-    : selected.status === "live"
-      ? `LIVE dynamically in this deployment — press Ctrl+T to run now`
-      : selected.deployment?.localDir
-        ? `Local: ${selected.deployment.localDir}`
-        : "Not activated yet — approve ship_spoon to go live immediately";
-  text(
-    frame,
-    mx,
-    metaRect.y + 4,
-    shipInfo,
-    frame.styles.style({ fg: selected.deployment?.url ? BLUE : AMBER, bg: PANEL }),
-    mclip,
-  );
-
-  const [fileListRect, codeRect] = split(filesAndCode, "columns", [28, -1], 1);
-  if (!fileListRect || !codeRect) return;
-
-  const activeFile =
-    selected.files.find((f) => f.path === state.selectedFile) ?? selected.files[0];
-
-  text(frame, fileListRect.x, fileListRect.y, "FILES", palette.muted);
-  Listbox.Root(
-    frame,
-    {
-      id: "spoon-files",
-      label: "Spoon Files",
-      value: activeFile?.path ?? "",
-      activation: "automatic",
-      items: selected.files.map((f) => ({ value: f.path, label: f.path })),
-      onValueChange: (val) => {
-        state.selectedFile = val;
-      },
-    },
-    (root) => {
-      Listbox.Content(root, {
-        x: fileListRect.x,
-        y: fileListRect.y + 1,
-        columns: fileListRect.columns,
-        rows: Math.max(1, fileListRect.rows - 1),
-      });
-    },
-  );
-
-  text(
-    frame,
-    codeRect.x,
-    codeRect.y,
-    activeFile ? `FILE · ${activeFile.path}` : "FILE",
-    palette.amberBold,
-    codeRect,
-  );
-  const codeLines = (activeFile?.content ?? "").split("\n");
-  ScrollArea.Root(
-    frame,
-    {
-      id: "spoon-code",
-      label: "Code Viewer",
-      lines: codeLines,
-    },
-    (area) => {
-      ScrollArea.Viewport(area, {
-        x: codeRect.x,
-        y: codeRect.y + 1,
-        columns: codeRect.columns,
-        rows: Math.max(1, codeRect.rows - 1),
-      });
-    },
-  );
-  void cb;
-}
-
-function renderTraceTab(
-  frame: Frame,
-  rect: { x: number; y: number; columns: number; rows: number },
-  state: StudioState,
-  palette: {
-    muted: number;
-    second: number;
-    panelStyle: number;
-    amberBold: number;
-    greenStyle: number;
-    blueStyle: number;
-  },
-): void {
-  const [infraRect, traceRect] = split(rect, "rows", [7, -1], 1);
-  if (!infraRect || !traceRect) return;
-
-  fill(frame.cells, infraRect, palette.panelStyle);
-  drawBox(frame.cells, infraRect, {
-    border: "rounded",
-    style: frame.styles.style({ fg: BORDER, bg: PANEL }),
-    title: " VERCEL EVE SERVICES & MCP ",
-    titleStyle: frame.styles.style({ fg: BLUE, bg: PANEL, bold: true }),
-  });
-
-  const ix = infraRect.x + 2;
-  const iclip = { x: ix, y: infraRect.y + 1, columns: Math.max(10, infraRect.columns - 4), rows: infraRect.rows - 2 };
-  text(
-    frame,
-    ix,
-    infraRect.y + 1,
-    `Endpoint: ${state.baseUrl}   Session: ${state.sessionId ?? "(starts on first message)"}`,
-    frame.styles.style({ fg: FG, bg: PANEL }),
-    iclip,
-  );
-  text(
-    frame,
-    ix,
-    infraRect.y + 2,
-    `Runtime: ${state.status?.runtime ?? state.connection} (${state.status?.region ?? "local"})   Storage: ${state.status?.storage ?? "local"}   Auth: [vercelOidc(), localDev()]`,
-    frame.styles.style({ fg: SECOND, bg: PANEL }),
-    iclip,
-  );
-  text(
-    frame,
-    ix,
-    infraRect.y + 3,
-    `Photon iMessage: ${state.status?.photon.mode ?? "unconfigured"} (${state.status?.photon.route ?? "/eve/v1/photon"}) · Tapback 👍/👎 HITL enabled`,
-    frame.styles.style({ fg: state.status?.photon.configured ? GREEN : AMBER, bg: PANEL }),
-    iclip,
-  );
-  text(
-    frame,
-    ix,
-    infraRect.y + 4,
-    `TUI Agent MCP: run \`forging-spoons mcp\` (tui/agent) — agents can snapshot & drive tabs, HITL Dialog locked to humans`,
-    frame.styles.style({ fg: MUTED, bg: PANEL }),
-    iclip,
-  );
-
-  text(frame, traceRect.x + 1, traceRect.y, "LIVE EVE SESSION SPANS", palette.muted);
-  if (state.spans.length === 0) {
+  // Time ruler ticks (0 ms, midpoint, end)
+  text(frame, rect.x + gutter, rulerY, "0 ms", palette.faint, rect);
+  const midLabel = formatDuration(totalMs / 2);
+  if (trackCols > 24) {
     text(
       frame,
-      traceRect.x + 1,
-      traceRect.y + 2,
-      "No events recorded yet. Send a message on tab 1 to stream live eve spans.",
-      palette.second,
-      traceRect,
+      rect.x + gutter + Math.floor(trackCols / 2) - Math.floor(midLabel.length / 2),
+      rulerY,
+      midLabel,
+      palette.faint,
+      rect,
     );
+  }
+  const endLabel = formatDuration(totalMs);
+  if (trackCols > endLabel.length + 6) {
+    text(frame, rect.x + rect.columns - endLabel.length, rulerY, endLabel, palette.faint, rect);
+  }
+
+  const maxRows = Math.max(1, rect.rows - 3);
+  const visible = ordered.slice(-maxRows);
+  if (state.selectedSpanIndex >= visible.length) {
+    state.selectedSpanIndex = Math.max(0, visible.length - 1);
+  }
+
+  visible.forEach((span, idx) => {
+    const y = rect.y + 2 + idx;
+    const isSelected = idx === state.selectedSpanIndex;
+    const rowBg = isSelected ? "#181818" : idx % 2 === 0 ? BG : PANEL;
+    fill(frame.cells, { x: rect.x, y, columns: rect.columns, rows: 1 }, frame.styles.style({ bg: rowBg }));
+
+    const label = span.name.slice(0, gutter - 2);
+    text(
+      frame,
+      rect.x,
+      y,
+      label,
+      frame.styles.style({ fg: isSelected ? "#ffffff" : SECOND, bg: rowBg, bold: isSelected }),
+      rect,
+    );
+
+    const relStart = Math.max(0, span.startMs - minStart);
+    const relEnd = Math.max(relStart + totalMs * 0.015, (span.endMs ?? nowRel) - minStart);
+    const startCol = (relStart / totalMs) * trackCols;
+    const endCol = Math.min(trackCols, (relEnd / totalMs) * trackCols);
+    const color =
+      span.status === "failed" || span.status === "rejected"
+        ? RED
+        : LANE_COLORS[span.kind];
+
+    drawSpanBar(
+      frame,
+      { x: rect.x + gutter, y, columns: trackCols, rows: 1 },
+      startCol,
+      endCol,
+      { fg: color, bg: rowBg },
+    );
+  });
+
+  // Selected span detail line at bottom of trace pane
+  const chosen = visible[state.selectedSpanIndex];
+  if (chosen && rect.rows >= 4) {
+    const dur = formatDuration((chosen.endMs ?? nowRel) - chosen.startMs);
+    const detailY = rect.y + rect.rows - 1;
+    const summary = `${chosen.name} · ${dur} · ${chosen.status}${chosen.detail ? ` · ${chosen.detail}` : ""}`;
+    text(frame, rect.x, detailY, summary, palette.second, rect);
+  }
+}
+
+function renderLogsPanel(
+  frame: Frame,
+  rect: Rect,
+  logs: LogEntry[],
+  palette: {
+    muted: number;
+    faint: number;
+    second: number;
+    red: number;
+  },
+): void {
+  text(frame, rect.x, rect.y, "logs", palette.muted, rect);
+  if (logs.length === 0) {
+    text(frame, rect.x, rect.y + 2, "No log entries yet.", palette.faint, rect);
     return;
   }
 
-  Table.Root(
-    frame,
-    {
-      id: "trace-spans",
-      label: "Session Spans",
-      columns: [
-        { label: "Kind", width: 10 },
-        { label: "Name", width: 20 },
-        { label: "Status", width: 11 },
-        { label: "Time", width: 8, align: "right" },
-        { label: "Detail" },
-      ],
-      rows: state.spans.map((s) => ({
-        value: s.id,
-        cells: [s.kind, s.name, s.status, formatDuration(s.durationMs), s.detail],
-      })),
-    },
-    (root) => {
-      Table.Content(root, {
-        x: traceRect.x + 1,
-        y: traceRect.y + 1,
-        columns: Math.max(20, traceRect.columns - 2),
-        rows: Math.max(1, traceRect.rows - 1),
-      });
-    },
-  );
+  const maxRows = Math.max(1, rect.rows - 1);
+  const shown = logs.slice(0, maxRows);
+  shown.forEach((entry, idx) => {
+    const y = rect.y + 1 + idx;
+    let x = text(frame, rect.x, y, `${entry.at}  `, palette.faint, rect);
+    const levelStyle =
+      entry.level === "error"
+        ? palette.red
+        : entry.level === "warn"
+          ? frame.styles.style({ fg: AMBER, bg: BG })
+          : palette.muted;
+    x = text(frame, x, y, `${entry.level.padEnd(5)}  `, levelStyle, rect);
+    x = text(frame, x, y, `${entry.event.slice(0, 22).padEnd(22)}  `, palette.second, rect);
+    text(frame, x, y, entry.detail, palette.muted, rect);
+  });
 }
 
 export function handleStudioKey(
@@ -1188,15 +1395,11 @@ export function handleStudioKey(
     return true;
   }
   if (matchesShortcut(key, "f1")) {
-    state.tab = "forge";
+    state.tab = "chat";
     return true;
   }
   if (matchesShortcut(key, "f2")) {
-    state.tab = "spoons";
-    return true;
-  }
-  if (matchesShortcut(key, "f3")) {
-    state.tab = "trace";
+    state.tab = "agents";
     return true;
   }
   if (matchesShortcut(key, "ctrl+r")) {
@@ -1207,32 +1410,17 @@ export function handleStudioKey(
     cb.onNewSession();
     return true;
   }
-  if (matchesShortcut(key, "ctrl+1")) {
-    state.tab = "forge";
-    cb.onSend(QUICK_PROMPTS[0]!.prompt);
+  if (state.tab === "chat" && state.chatTarget && !state.pendingApproval && matchesShortcut(key, "escape")) {
+    cb.onTargetAgent(null);
     return true;
   }
-  if (matchesShortcut(key, "ctrl+2")) {
-    state.tab = "forge";
-    cb.onSend(QUICK_PROMPTS[1]!.prompt);
-    return true;
-  }
-  if (matchesShortcut(key, "ctrl+3")) {
-    state.tab = "forge";
-    cb.onSend(QUICK_PROMPTS[2]!.prompt);
-    return true;
-  }
-
-  if (state.tab === "spoons" && !state.pendingApproval) {
-    const selected = state.spoons.find((s) => s.slug === state.selectedSlug);
-    if (selected && (matchesShortcut(key, "enter") || matchesShortcut(key, "ctrl+a"))) {
-      cb.onActivateSpoon(selected.slug);
+  if (state.tab === "agents" && !state.pendingApproval && key.name === "char") {
+    if (key.text === "[") {
+      state.selectedSpanIndex = Math.max(0, state.selectedSpanIndex - 1);
       return true;
     }
-    if (selected && matchesShortcut(key, "ctrl+t")) {
-      state.tab = "forge";
-      cb.onActivateSpoon(selected.slug);
-      cb.onSend(`Test-drive my active Spoon "${selected.slug}" using spoon_runner with a quick sample task.`);
+    if (key.text === "]") {
+      state.selectedSpanIndex = state.selectedSpanIndex + 1;
       return true;
     }
   }

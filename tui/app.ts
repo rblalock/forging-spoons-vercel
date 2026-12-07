@@ -63,13 +63,8 @@ async function refreshForgeData(): Promise<void> {
     const [status, roster] = await Promise.all([client.forgeStatus(), client.listSpoons()]);
     state.status = status;
     state.spoons = roster.spoons;
-    state.activeSlug = roster.activeSlug;
     state.connection = "connected";
-    state.connectionDetail = `Connected to ${config.baseUrl}`;
-    if (!state.selectedSlug && roster.spoons[0]) {
-      state.selectedSlug = roster.spoons[0].slug;
-      state.selectedFile = roster.spoons[0].files[0]?.path ?? "";
-    }
+    state.connectionDetail = config.baseUrl;
   } catch (err) {
     state.connection = "error";
     state.connectionDetail = err instanceof Error ? err.message : String(err);
@@ -96,15 +91,31 @@ function attachStream(sessionId: string): void {
     .catch((err) => {
       if (controller.signal.aborted) return;
       state.busy = false;
-      state.activityText = "Stream interrupted";
+      state.runningTool = null;
       state.messages.push({
         id: `err_${Date.now()}`,
-        role: "system",
-        at: new Date().toISOString(),
+        role: "error",
+        sender: "error",
+        at: Date.now(),
         body: `Stream error: ${err instanceof Error ? err.message : String(err)}`,
       });
       redraw();
     });
+}
+
+async function setChatTarget(slug: string | null): Promise<void> {
+  state.chatTarget = slug;
+  setToast(state, slug ? `Now chatting with ${slug}` : "Now chatting with builder");
+  redraw();
+
+  if (!slug || config.demo) return;
+  try {
+    await client.activateSpoon(slug);
+    await refreshForgeData();
+  } catch (err) {
+    setToast(state, `Could not activate ${slug}: ${err instanceof Error ? err.message : String(err)}`);
+    redraw();
+  }
 }
 
 async function sendPrompt(raw: string): Promise<void> {
@@ -116,18 +127,22 @@ async function sendPrompt(raw: string): Promise<void> {
     return;
   }
   if (prompt === "/refresh") {
-    setToast(state, "Refreshing Forge status & Spoons…");
+    setToast(state, "Refreshed");
     await refreshForgeData();
     return;
   }
-  if (prompt === "/spoons") {
-    state.tab = "spoons";
+  if (prompt === "/agents") {
+    state.tab = "agents";
     redraw();
     return;
   }
-  if (prompt === "/trace") {
-    state.tab = "trace";
-    redraw();
+  if (prompt === "/builder") {
+    await setChatTarget(null);
+    return;
+  }
+  if (prompt.startsWith("/use ")) {
+    const slug = prompt.slice(5).trim();
+    if (slug) await setChatTarget(slug);
     return;
   }
   if (prompt === "/new") {
@@ -137,9 +152,10 @@ async function sendPrompt(raw: string): Promise<void> {
   if (prompt === "/help") {
     state.messages.push({
       id: `help_${Date.now()}`,
-      role: "system",
-      at: new Date().toISOString(),
-      body: "Commands: `/new` new session · `/spoons` open roster · `/trace` open telemetry · `/refresh` sync spoons · `/quit` exit · `Ctrl+1..3` starter prompts · `F1/F2/F3` switch tabs.",
+      role: "agent",
+      sender: "builder",
+      at: Date.now(),
+      body: "`tab` switch between Chat and Agents · `/use <slug>` talk to an agent · `/builder` return to builder · `/new` fresh session · `/refresh` sync · `/quit` exit",
     });
     redraw();
     return;
@@ -148,42 +164,48 @@ async function sendPrompt(raw: string): Promise<void> {
   state.messages.push({
     id: `you_${Date.now()}`,
     role: "you",
-    at: new Date().toISOString(),
+    sender: "you",
+    at: Date.now(),
     body: prompt,
   });
   state.busy = true;
-  state.activityText = "Sending to Blacksmith…";
+  state.busySince = Date.now();
+  state.runningTool = null;
   redraw();
 
   if (config.demo) {
     state.busy = false;
-    state.activityText = "Demo mode — start `npm run dev:server` for live forging";
     state.messages.push({
       id: `demo_${Date.now()}`,
-      role: "blacksmith",
-      at: new Date().toISOString(),
-      body: "You're running in **`--demo`** showcase mode. Start the live `eve` backend with `npm run dev:server`, then run `npm run tui` (without `--demo`) to forge, verify, and ship real `eve` agents!",
+      role: "agent",
+      sender: state.chatTarget ?? "builder",
+      at: Date.now(),
+      body: "Running in `--demo` mode. Start the server with `npm run dev:server` and launch `./dist/forging-spoons` to run live.",
     });
     redraw();
     return;
   }
 
+  const outbound = state.chatTarget
+    ? `Use activate_spoon({ slug: "${state.chatTarget}" }) if needed, then delegate directly to spoon_runner for "${state.chatTarget}" to fulfill this user request concisely:\n\n${prompt}`
+    : prompt;
+
   try {
     if (!state.sessionId) {
-      const created = await client.createSession(prompt);
+      const created = await client.createSession(outbound);
       state.sessionId = created.sessionId;
       attachStream(created.sessionId);
     } else {
-      await client.sendMessage(state.sessionId, prompt);
+      await client.sendMessage(state.sessionId, outbound);
     }
   } catch (err) {
     state.busy = false;
-    state.activityText = "Disconnected — start `npm run dev:server`";
     state.messages.push({
       id: `send_err_${Date.now()}`,
-      role: "system",
-      at: new Date().toISOString(),
-      body: `Could not reach ${config.baseUrl}: ${err instanceof Error ? err.message : String(err)}\n\nStart the local eve server in another terminal with \`npm run dev:server\`, or connect to a Vercel deployment with \`npm run tui -- --url https://<your-app>.vercel.app\`.`,
+      role: "error",
+      sender: "error",
+      at: Date.now(),
+      body: `Could not reach ${config.baseUrl}: ${err instanceof Error ? err.message : String(err)}`,
     });
   }
   redraw();
@@ -194,31 +216,17 @@ async function respondToApproval(
   decision: "approve" | "deny",
 ): Promise<void> {
   if (!state.sessionId || config.demo) {
-    setToast(state, `Recorded ${decision} (demo)`);
+    setToast(state, decision === "approve" ? "Approved (demo)" : "Denied (demo)");
     redraw();
     return;
   }
   try {
     await client.respondInteraction(state.sessionId, interactionId, decision);
-    setToast(state, decision === "approve" ? "Approved — Blacksmith is shipping Spoon!" : "Denied — Blacksmith will wait for feedback");
+    setToast(state, decision === "approve" ? "Approved" : "Denied");
   } catch (err) {
     setToast(state, `Approval error: ${err instanceof Error ? err.message : String(err)}`);
   }
   redraw();
-}
-
-async function activateSpoon(slug: string): Promise<void> {
-  state.activeSlug = slug;
-  setToast(state, `Activated Spoon "${slug}"`);
-  redraw();
-  if (config.demo) return;
-  try {
-    await client.activateSpoon(slug);
-    await refreshForgeData();
-  } catch (err) {
-    setToast(state, `Activate failed: ${err instanceof Error ? err.message : String(err)}`);
-    redraw();
-  }
 }
 
 function startNewSession(): void {
@@ -226,17 +234,20 @@ function startNewSession(): void {
   streamAbort = null;
   state.sessionId = null;
   state.busy = false;
+  state.runningTool = null;
   state.pendingApproval = null;
-  state.activityText = "Fresh session ready";
   state.messages = [
     {
       id: `fresh_${Date.now()}`,
-      role: "blacksmith",
-      at: new Date().toISOString(),
-      body: "Started a fresh Forging Spoons session. What `eve` agent should we forge next?",
+      role: "agent",
+      sender: state.chatTarget ?? "builder",
+      at: Date.now(),
+      body: state.chatTarget
+        ? `Started a fresh session with **${state.chatTarget}**.`
+        : "Started a fresh session.",
     },
   ];
-  setToast(state, "Started new session");
+  setToast(state, "New session");
   redraw();
 }
 
@@ -253,11 +264,11 @@ const callbacks = {
   onApprove: (interactionId: string, decision: "approve" | "deny") => {
     void respondToApproval(interactionId, decision);
   },
-  onActivateSpoon: (slug: string) => {
-    void activateSpoon(slug);
+  onTargetAgent: (slug: string | null) => {
+    void setChatTarget(slug);
   },
   onRefresh: () => {
-    setToast(state, "Synced with eve server");
+    setToast(state, "Synced");
     void refreshForgeData();
   },
   onNewSession: startNewSession,
@@ -265,12 +276,13 @@ const callbacks = {
 };
 
 appHandle = runApp({
+  fps: 60,
   theme: FORGE_THEME,
   mouse: true,
   view: (frame) => renderStudio(frame, state, callbacks),
   keys: (key) => handleStudioKey(key, state, callbacks),
-  // Agent-native MCP server (`forging-spoons mcp`): AI agents can inspect Spoons,
-  // switch tabs, and submit prompts, while HITL Approval Dialogs stay human-only.
+  // Agent-native MCP server (`forging-spoons mcp`): external agents can inspect
+  // and drive views, while human approval dialogs stay locked to human input.
   agent: agentServer({
     name: "forging-spoons",
     allow: (action) =>

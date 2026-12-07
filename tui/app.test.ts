@@ -74,7 +74,10 @@ test("eve v27 NDJSON parser handles facts, progress deltas, and controls", () =>
     JSON.stringify({
       at: "2026-12-07T21:00:00.000Z",
       facts: [
-        { type: "call.requested", data: { callId: "c1", name: "forge_spoon", input: { slug: "demo" } } },
+        {
+          type: "call.requested",
+          data: { callId: "c1", capability: { kind: "tool", name: "forge_spoon" }, input: { slug: "demo" } },
+        },
         { type: "call.settled", data: { callId: "c1", outcome: "completed", output: { ok: true } } },
       ],
     }),
@@ -89,10 +92,10 @@ test("eve v27 NDJSON parser handles facts, progress deltas, and controls", () =>
   assert.equal(heartbeat.advanceCursor, false);
 });
 
-test("Forging Spoons TUI renders tabs, inspects spoons, and enforces human HITL approval", () => {
+test("Forging Spoons TUI switches views with Tab, targets agents, shows trace & logs, and locks HITL approvals", () => {
   const sent: string[] = [];
   const approvals: Array<{ id: string; decision: string }> = [];
-  const activated: string[] = [];
+  const targeted: Array<string | null> = [];
 
   const state = createStudioState({
     baseUrl: "http://127.0.0.1:2000",
@@ -103,7 +106,10 @@ test("Forging Spoons TUI renders tabs, inspects spoons, and enforces human HITL 
   const cb = {
     onSend: (p: string) => sent.push(p),
     onApprove: (id: string, decision: "approve" | "deny") => approvals.push({ id, decision }),
-    onActivateSpoon: (slug: string) => activated.push(slug),
+    onTargetAgent: (slug: string | null) => {
+      state.chatTarget = slug;
+      targeted.push(slug);
+    },
     onRefresh: () => {},
     onNewSession: () => {},
     onQuit: () => {},
@@ -112,31 +118,45 @@ test("Forging Spoons TUI renders tabs, inspects spoons, and enforces human HITL 
   const app = createTestApp({
     columns: 110,
     rows: 32,
-    fps: 30,
+    fps: 60,
     theme: FORGE_THEME,
     mouse: true,
     view: (frame) => renderStudio(frame, state, cb),
     keys: (key) => handleStudioKey(key, state, cb),
   });
 
-  // Initial Forge view renders brand & demo spoon
-  const screen1 = app.screen().join("\n");
-  assert.ok(screen1.includes("FORGING SPOONS"));
-  assert.ok(screen1.includes("HN Launch Scout"));
+  // Clean Chat view renders without slop
+  const chatScreen = app.screen().join("\n");
+  assert.ok(chatScreen.includes("forging spoons"));
+  assert.ok(chatScreen.includes("builder"));
+  assert.ok(!chatScreen.includes("ANVIL"));
+  assert.ok(!chatScreen.includes("BLACKSMITH"));
 
-  // Typing & submitting sends prompt
-  app.type("Forge a weather spoon");
+  // Typing & submitting in Chat sends prompt
+  app.type("Build a weather agent");
   app.press("enter");
-  assert.deepEqual(sent, ["Forge a weather spoon"]);
+  assert.deepEqual(sent, ["Build a weather agent"]);
 
-  // Switch to Spoons tab and verify file viewer renders generated code
-  app.press("f2");
-  const spoonsScreen = app.screen().join("\n");
-  assert.ok(spoonsScreen.includes("FORGED SPOONS"));
-  assert.ok(spoonsScreen.includes("agent/agent.ts"));
-  assert.ok(spoonsScreen.includes("defineAgent"));
+  // Single Tab switches to Agents view showing trace timeline + logs
+  app.press("tab");
+  app.advance(20);
+  assert.equal(state.tab, "agents");
+  const agentsScreen = app.screen().join("\n");
+  assert.ok(agentsScreen.includes("hn-launch-scout"));
+  assert.ok(agentsScreen.includes("trace"));
+  assert.ok(agentsScreen.includes("logs"));
+  assert.ok(agentsScreen.includes("forge_spoon"));
 
-  // Simulate HITL approval interaction arriving from eve stream
+  // Enter on hn-launch-scout targets it and switches back to Chat
+  app.press("enter");
+  app.advance(20);
+  assert.equal(state.tab, "chat");
+  assert.equal(state.chatTarget, "hn-launch-scout");
+  assert.deepEqual(targeted, ["hn-launch-scout"]);
+  const targetedChat = app.screen().join("\n");
+  assert.ok(targetedChat.includes("hn-launch-scout ›"));
+
+  // Simulate HITL approval opening from eve stream
   applyStreamEvent(state, {
     type: "interaction.opened",
     at: new Date().toISOString(),
@@ -146,17 +166,17 @@ test("Forging Spoons TUI renders tabs, inspects spoons, and enforces human HITL 
       request: {
         kind: "approval",
         toolName: "ship_spoon",
-        prompt: 'Ship Spoon "hn-launch-scout" to ./spoons/hn-launch-scout?',
+        prompt: 'Activate Spoon "hn-launch-scout" live?',
       },
     },
   });
-  app.advance(40);
+  app.advance(20);
 
   const dialogScreen = app.screen().join("\n");
-  assert.ok(dialogScreen.includes("Human Approval Required"));
-  assert.ok(dialogScreen.includes("Approve & Ship Spoon"));
+  assert.ok(dialogScreen.includes("Approval required"));
+  assert.ok(dialogScreen.includes("Approve"));
 
-  // Verify tui/agent snapshot sees components cleanly while blocking agent approval bypass
+  // External MCP agent is blocked from bypassing HITL approval
   const agent = createAgent(app, {
     allow: (action) =>
       action.component !== "dialog" &&
@@ -164,22 +184,15 @@ test("Forging Spoons TUI renders tabs, inspects spoons, and enforces human HITL 
       action.ref !== "approval-options",
   });
   const snap = agent.snapshot();
-  assert.ok(snap.screen.join("\n").includes("Human Approval Required"));
-  assert.ok(snap.components.some((c) => c.ref === "hitl-approval"));
+  assert.ok(snap.screen.join("\n").includes("Approval required"));
   const denied = agent.act({
     steps: [{ ref: "approval-options", action: "choose", args: ["approve"] }],
   });
-  assert.ok(denied.error, "Expected external agent to be blocked from approving HITL dialog");
+  assert.ok(denied.error);
   assert.equal(approvals.length, 0);
 
-  // Human presses Enter to approve shipping
+  // Human approves via Enter
   app.press("enter");
   assert.deepEqual(approvals, [{ id: "req_ship_1", decision: "approve" }]);
   assert.equal(state.pendingApproval, null);
-
-  // Switch to Trace tab and verify approval span is recorded
-  app.press("f3");
-  const traceScreen = app.screen().join("\n");
-  assert.ok(traceScreen.includes("VERCEL EVE SERVICES & MCP"));
-  assert.ok(traceScreen.includes("ship_spoon"));
 });

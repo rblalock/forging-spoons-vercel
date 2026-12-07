@@ -69,11 +69,11 @@ npm run tui -- --demo
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Send prompt / confirm approval |
-| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Send starter forge prompts (HN Scout, Uptime Sentinel, Release Brief) |
-| `F1` / `F2` / `F3` | Switch tabs (**Forge** / **Spoons** / **Trace**) |
-| `Ctrl+T` (on Spoons tab) | Test-drive selected Spoon via `spoon_runner` |
-| `Ctrl+R` | Refresh Forge status & Spoon roster |
+| `Tab` | Switch between **Chat** and **Agents** views |
+| `Enter` | Send message / target selected agent in Chat / confirm approval |
+| `Esc` | Return to `builder` when chatting with a forged agent (or deny modal) |
+| `[` / `]` | Step through trace spans on the **Agents** timeline |
+| `Ctrl+R` | Refresh agents & status |
 | `Ctrl+N` | Start a fresh session |
 | `Ctrl+C` | Quit |
 
