@@ -5,17 +5,11 @@ import { getSpoon, listSpoons, setActiveSpoon } from "../lib/spoons";
 const forgeAuth = [vercelOidc(), localDev()];
 
 async function authorize(request: Request): Promise<Response | null> {
-  try {
-    await routeAuth(request, forgeAuth);
-    return null;
-  } catch (err) {
-    const status =
-      typeof err === "object" && err !== null && "status" in err && typeof err.status === "number"
-        ? err.status
-        : 401;
-    const message = err instanceof Error ? err.message : "Unauthorized";
-    return Response.json({ ok: false, error: message }, { status });
+  const result = await routeAuth(request, forgeAuth);
+  if (result instanceof Response) {
+    return result;
   }
+  return null;
 }
 
 export default defineChannel({
