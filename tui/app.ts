@@ -2,9 +2,11 @@ import { runApp } from "tui";
 import { agentServer } from "tui/agent";
 import { createDemoSpoons, ForgeHttpClient } from "./protocol.ts";
 import {
+  agentKey,
   applyStreamEvent,
   createStudioState,
   FORGE_THEME,
+  getConversation,
   handleStudioKey,
   renderStudio,
   setToast,
@@ -50,7 +52,7 @@ const state = createStudioState({
   initialSpoons: config.demo ? createDemoSpoons() : [],
 });
 
-let streamAbort: AbortController | null = null;
+const streamAborts = new Map<string, AbortController>();
 let appHandle: ReturnType<typeof runApp> | null = null;
 
 function redraw(): void {
@@ -72,27 +74,33 @@ async function refreshForgeData(): Promise<void> {
   redraw();
 }
 
-function attachStream(sessionId: string): void {
-  streamAbort?.abort();
+function attachStream(key: string, sessionId: string): void {
+  streamAborts.get(key)?.abort();
   const controller = new AbortController();
-  streamAbort = controller;
+  streamAborts.set(key, controller);
 
   void client
     .streamSession(
       sessionId,
       (event) => {
-        applyStreamEvent(state, event, () => {
-          void refreshForgeData();
-        });
+        applyStreamEvent(
+          state,
+          event,
+          () => {
+            void refreshForgeData();
+          },
+          key,
+        );
         redraw();
       },
       controller.signal,
     )
     .catch((err) => {
       if (controller.signal.aborted) return;
-      state.busy = false;
-      state.runningTool = null;
-      state.messages.push({
+      const convo = getConversation(state, key);
+      convo.busy = false;
+      convo.runningTool = null;
+      convo.messages.push({
         id: `err_${Date.now()}`,
         role: "error",
         sender: "error",
@@ -105,6 +113,7 @@ function attachStream(sessionId: string): void {
 
 async function setChatTarget(slug: string | null): Promise<void> {
   state.chatTarget = slug;
+  getConversation(state, agentKey(slug));
   setToast(state, slug ? `Now chatting with ${slug}` : "Now chatting with builder");
   redraw();
 
@@ -149,11 +158,15 @@ async function sendPrompt(raw: string): Promise<void> {
     startNewSession();
     return;
   }
+
+  const key = agentKey(state.chatTarget);
+  const convo = getConversation(state, key);
+
   if (prompt === "/help") {
-    state.messages.push({
+    convo.messages.push({
       id: `help_${Date.now()}`,
       role: "agent",
-      sender: "builder",
+      sender: key,
       at: Date.now(),
       body: "`tab` switch between Chat and Agents · `/use <slug>` talk to an agent · `/builder` return to builder · `/new` fresh session · `/refresh` sync · `/quit` exit",
     });
@@ -161,25 +174,25 @@ async function sendPrompt(raw: string): Promise<void> {
     return;
   }
 
-  state.lastPrompt = prompt;
-  state.messages.push({
+  convo.lastPrompt = prompt;
+  convo.messages.push({
     id: `you_${Date.now()}`,
     role: "you",
     sender: "you",
     at: Date.now(),
     body: prompt,
   });
-  state.busy = true;
-  state.busySince = Date.now();
-  state.runningTool = null;
+  convo.busy = true;
+  convo.busySince = Date.now();
+  convo.runningTool = null;
   redraw();
 
   if (config.demo) {
-    state.busy = false;
-    state.messages.push({
+    convo.busy = false;
+    convo.messages.push({
       id: `demo_${Date.now()}`,
       role: "agent",
-      sender: state.chatTarget ?? "builder",
+      sender: key,
       at: Date.now(),
       body: "Running in `--demo` mode. Start the server with `npm run dev:server` and launch `./dist/forging-spoons` to run live.",
     });
@@ -188,20 +201,20 @@ async function sendPrompt(raw: string): Promise<void> {
   }
 
   const outbound = state.chatTarget
-    ? `Use activate_spoon({ slug: "${state.chatTarget}" }) if needed, then delegate directly to spoon_runner for "${state.chatTarget}" to fulfill this user request concisely:\n\n${prompt}`
+    ? `Use activate_spoon({ slug: "${state.chatTarget}" }) if needed, then delegate directly to spoon_runner for "${state.chatTarget}" to answer this user request concisely (no [slug] prefix needed in TUI):\n\n${prompt}`
     : prompt;
 
   try {
-    if (!state.sessionId) {
+    if (!convo.sessionId) {
       const created = await client.createSession(outbound);
-      state.sessionId = created.sessionId;
-      attachStream(created.sessionId);
+      convo.sessionId = created.sessionId;
+      attachStream(key, created.sessionId);
     } else {
-      await client.sendMessage(state.sessionId, outbound);
+      await client.sendMessage(convo.sessionId, outbound);
     }
   } catch (err) {
-    state.busy = false;
-    state.messages.push({
+    convo.busy = false;
+    convo.messages.push({
       id: `send_err_${Date.now()}`,
       role: "error",
       sender: "error",
@@ -216,13 +229,15 @@ async function respondToApproval(
   interactionId: string,
   decision: "approve" | "deny",
 ): Promise<void> {
-  if (!state.sessionId || config.demo) {
+  const key = state.pendingApprovalAgent ?? agentKey(state.chatTarget);
+  const convo = getConversation(state, key);
+  if (!convo.sessionId || config.demo) {
     setToast(state, decision === "approve" ? "Approved (demo)" : "Denied (demo)");
     redraw();
     return;
   }
   try {
-    await client.respondInteraction(state.sessionId, interactionId, decision);
+    await client.respondInteraction(convo.sessionId, interactionId, decision);
     setToast(state, decision === "approve" ? "Approved" : "Denied");
   } catch (err) {
     setToast(state, `Approval error: ${err instanceof Error ? err.message : String(err)}`);
@@ -231,29 +246,38 @@ async function respondToApproval(
 }
 
 function startNewSession(): void {
-  streamAbort?.abort();
-  streamAbort = null;
-  state.sessionId = null;
-  state.busy = false;
-  state.runningTool = null;
-  state.pendingApproval = null;
-  state.messages = [
+  const key = agentKey(state.chatTarget);
+  streamAborts.get(key)?.abort();
+  streamAborts.delete(key);
+  const convo = getConversation(state, key);
+  convo.sessionId = null;
+  convo.busy = false;
+  convo.runningTool = null;
+  convo.activeRunId = null;
+  if (state.pendingApprovalAgent === key) {
+    state.pendingApproval = null;
+    state.pendingApprovalAgent = null;
+  }
+  convo.messages = [
     {
       id: `fresh_${Date.now()}`,
       role: "agent",
-      sender: state.chatTarget ?? "builder",
+      sender: key,
       at: Date.now(),
       body: state.chatTarget
         ? `Started a fresh session with **${state.chatTarget}**.`
         : "Started a fresh session.",
     },
   ];
-  setToast(state, "New session");
+  setToast(state, `New ${key} session`);
   redraw();
 }
 
 function shutdown(): void {
-  streamAbort?.abort();
+  for (const ctrl of streamAborts.values()) {
+    ctrl.abort();
+  }
+  streamAborts.clear();
   appHandle?.stop();
   process.exit(0);
 }

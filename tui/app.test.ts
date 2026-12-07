@@ -172,6 +172,14 @@ test("Forging Spoons TUI drills Agents -> Sessions/Runs -> Trace & Logs, targets
   assert.equal(state.chatTarget, "hn-launch-scout");
   assert.deepEqual(targeted, ["hn-launch-scout"]);
 
+  // Per-agent transcript isolation: hn-launch-scout has its own chat, separate from builder
+  const scoutChat = app.screen().join("\n");
+  assert.ok(scoutChat.includes("Connected to hn-launch-scout"));
+  assert.ok(!scoutChat.includes("Describe an agent to build"));
+
+  // Normal background cell uses terminal default (no opaque black box behind text)
+  assert.equal(app.cell(0, 0).bg, "default");
+
   // 5. HITL Approval Dialog blocks external MCP agent while human approves via Enter
   applyStreamEvent(state, {
     type: "interaction.opened",

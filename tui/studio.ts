@@ -23,16 +23,16 @@ import {
 } from "tui";
 import type { ForgeStatus, SpoonRecord, StreamEvent } from "./protocol.ts";
 
-// Monochrome Vercel palette (matches tui-sdk assistant.ts, trace.ts & logs.ts):
-const BG = "#0a0a0a";
-const PANEL = "#111111";
-const RAISED = "#141414";
-const CHIP = "#1c1c1c";
+// Monochrome Vercel palette — leaves normal text bg unset so the user's native
+// terminal background (dark, light, or translucent) renders uniformly with no black boxes.
+const PANEL = "#141414";
+const RAISED = "#181818";
+const CHIP = "#1e1e1e";
 const FG = "#ededed";
 const SECOND = "#a1a1a1";
 const MUTED = "#6b6b6b";
-const FAINT = "#4a4a4a";
-const THUMB = "#2a2a2a";
+const FAINT = "#525252";
+const THUMB = "#2c2c2c";
 const ACCENT = "#3291ff";
 const GREEN = "#3ecf8e";
 const AMBER = "#f5a623";
@@ -50,17 +50,17 @@ const FULL_BLOCK = 0x2588;
 
 export const FORGE_THEME: Theme = {
   ...defaultTheme,
-  primary: { fg: "#ffffff", bg: BG, bold: true },
-  success: { fg: GREEN, bg: BG },
-  destructive: { fg: RED, bg: BG },
-  muted: { fg: MUTED, bg: BG },
-  highlight: { fg: "#ffffff", bg: "#1f1f1f", bold: true },
-  selected: { fg: "#ffffff", bg: BG, bold: true },
+  primary: { fg: "#ffffff", bold: true },
+  success: { fg: GREEN },
+  destructive: { fg: RED },
+  muted: { fg: MUTED },
+  highlight: { fg: "#ffffff", bg: "#222222", bold: true },
+  selected: { fg: "#ffffff", bold: true },
   code: { fg: "#d6d6d6", bg: CHIP },
-  link: { fg: FG, bg: BG, underline: true },
-  heading: { fg: "#ffffff", bg: BG, bold: true },
-  border: { fg: THUMB, bg: BG },
-  match: { fg: BG, bg: FG },
+  link: { fg: FG, underline: true },
+  heading: { fg: "#ffffff", bold: true },
+  border: { fg: THUMB },
+  match: { fg: "#0a0a0a", bg: FG },
 };
 
 export interface ChatMessage {
@@ -115,6 +115,19 @@ export interface PendingInteraction {
   toolInput?: string;
 }
 
+export interface AgentConversation {
+  sessionId: string | null;
+  messages: ChatMessage[];
+  streamingParts: Record<string, string>;
+  activePartId: string | null;
+  draft: string;
+  busy: boolean;
+  busySince: number;
+  runningTool: string | null;
+  lastPrompt: string;
+  activeRunId: string | null;
+}
+
 export type AgentsFocus = "agents" | "runs" | "detail";
 
 export interface StudioState {
@@ -122,11 +135,12 @@ export interface StudioState {
   baseUrl: string;
   connection: "connecting" | "connected" | "demo" | "error";
   connectionDetail: string;
-  sessionId: string | null;
   status: ForgeStatus | null;
   spoons: SpoonRecord[];
   /** Which agent you are currently talking to in Chat: null means the builder. */
   chatTarget: string | null;
+  /** Per-agent chat transcripts and eve sessions, keyed by "builder" or spoon slug. */
+  conversations: Record<string, AgentConversation>;
   /** Which agent is highlighted in the Agents tab ("builder" or a spoon slug). */
   inspectedAgent: string;
   /** Which pane is active on the Agents tab: agents list -> runs list -> trace/logs detail. */
@@ -137,25 +151,50 @@ export interface StudioState {
   drilledRunId: string | null;
   /** Selected span index inside the drilled-down run's trace waterfall. */
   selectedSpanIndex: number;
-  /** Last user prompt sent (used to label the next run). */
-  lastPrompt: string;
-  /** Current in-flight run id. */
-  activeRunId: string | null;
   runs: RunRecord[];
-  messages: ChatMessage[];
-  streamingParts: Record<string, string>;
-  activePartId: string | null;
-  draft: string;
-  busy: boolean;
-  busySince: number;
-  runningTool: string | null;
   editedAt: number;
   pendingApproval: PendingInteraction | null;
+  pendingApprovalAgent: string | null;
   approvalChoice: "approve" | "deny";
   toast: string;
   toastAt: number;
   tokensIn: number;
   tokensOut: number;
+}
+
+export function agentKey(chatTarget: string | null): string {
+  return chatTarget ?? "builder";
+}
+
+export function getConversation(state: StudioState, key: string): AgentConversation {
+  let convo = state.conversations[key];
+  if (!convo) {
+    const isBuilder = key === "builder";
+    convo = {
+      sessionId: null,
+      messages: [
+        {
+          id: `welcome_${key}`,
+          role: "agent",
+          sender: key,
+          at: -10_000,
+          body: isBuilder
+            ? "Describe an agent to build, or press **Tab** to open **Agents** and inspect runs or chat directly with one you created."
+            : `Connected to **${key}**. Ask it anything, or press **Esc** to return to builder.`,
+        },
+      ],
+      streamingParts: {},
+      activePartId: null,
+      draft: "",
+      busy: false,
+      busySince: 0,
+      runningTool: null,
+      lastPrompt: "",
+      activeRunId: null,
+    };
+    state.conversations[key] = convo;
+  }
+  return convo;
 }
 
 export interface StudioCallbacks {
@@ -429,46 +468,32 @@ export function createStudioState(options: {
       ]
     : [];
 
-  return {
+  const state: StudioState = {
     tab: "chat",
     baseUrl: options.baseUrl,
     connection: options.demo ? "demo" : "connecting",
     connectionDetail: options.demo ? "demo" : options.baseUrl,
-    sessionId: null,
     status: null,
     spoons,
     chatTarget: null,
+    conversations: {},
     inspectedAgent: spoons[0]?.slug ?? "builder",
     agentsPane: "agents",
     selectedRunId: demoRuns[0]?.id ?? "",
     drilledRunId: null,
     selectedSpanIndex: 0,
-    lastPrompt: "",
-    activeRunId: null,
     runs: demoRuns,
-    messages: [
-      {
-        id: "welcome",
-        role: "agent",
-        sender: "builder",
-        at: -10_000,
-        body: "Describe an agent to build, or press **Tab** to open **Agents** and inspect runs or chat directly with one you created.",
-      },
-    ],
-    streamingParts: {},
-    activePartId: null,
-    draft: "",
-    busy: false,
-    busySince: 0,
-    runningTool: null,
     editedAt: 0,
     pendingApproval: null,
+    pendingApprovalAgent: null,
     approvalChoice: "approve",
     toast: "",
     toastAt: 0,
     tokensIn: 0,
     tokensOut: 0,
   };
+  getConversation(state, "builder");
+  return state;
 }
 
 export function setToast(state: StudioState, message: string): void {
@@ -476,17 +501,22 @@ export function setToast(state: StudioState, message: string): void {
   state.toastAt = Date.now();
 }
 
-function getOrCreateCurrentRun(state: StudioState, fallbackId: string, now: number): RunRecord {
-  if (state.activeRunId) {
-    const existing = state.runs.find((r) => r.id === state.activeRunId);
+function getOrCreateCurrentRun(
+  state: StudioState,
+  agent: string,
+  convo: AgentConversation,
+  fallbackId: string,
+  now: number,
+): RunRecord {
+  if (convo.activeRunId) {
+    const existing = state.runs.find((r) => r.id === convo.activeRunId);
     if (existing) return existing;
   }
-  const agent = state.chatTarget ?? "builder";
   const run: RunRecord = {
     id: fallbackId,
-    sessionId: state.sessionId ?? "local",
+    sessionId: convo.sessionId ?? "local",
     agent,
-    prompt: state.lastPrompt || "(message)",
+    prompt: convo.lastPrompt || "(message)",
     startedAtClock: nowClock(),
     startedAtMs: now,
     status: "running",
@@ -495,7 +525,7 @@ function getOrCreateCurrentRun(state: StudioState, fallbackId: string, now: numb
   };
   state.runs.unshift(run);
   if (state.runs.length > 50) state.runs.pop();
-  state.activeRunId = run.id;
+  convo.activeRunId = run.id;
   return run;
 }
 
@@ -521,20 +551,22 @@ export function applyStreamEvent(
   state: StudioState,
   event: StreamEvent,
   onRefreshNeeded?: () => void,
+  streamAgent?: string,
 ): void {
   const data = event.data;
-  const agent = state.chatTarget ?? "builder";
+  const agent = streamAgent ?? agentKey(state.chatTarget);
+  const convo = getConversation(state, agent);
   const now = Date.now();
 
   switch (event.type) {
     case "turn.started": {
       const turnId = String(data.turnId ?? `turn_${event.line}_${now}`);
-      const runId = `${state.sessionId ?? "local"}:${turnId}`;
+      const runId = `${convo.sessionId ?? "local"}:${turnId}`;
       const run: RunRecord = {
         id: runId,
-        sessionId: state.sessionId ?? "local",
+        sessionId: convo.sessionId ?? "local",
         agent,
-        prompt: state.lastPrompt || "(message)",
+        prompt: convo.lastPrompt || "(message)",
         startedAtClock: nowClock(),
         startedAtMs: now,
         status: "running",
@@ -554,10 +586,10 @@ export function applyStreamEvent(
       };
       state.runs.unshift(run);
       if (state.runs.length > 50) state.runs.pop();
-      state.activeRunId = runId;
-      state.busy = true;
-      state.busySince = now;
-      state.runningTool = null;
+      convo.activeRunId = runId;
+      convo.busy = true;
+      convo.busySince = now;
+      convo.runningTool = null;
       addRunLog(run, "info", "turn.started", `target=${agent}`);
       break;
     }
@@ -566,8 +598,8 @@ export function applyStreamEvent(
       const partId = String(data.partId ?? "reply");
       const delta = typeof data.delta === "string" ? data.delta : "";
       if (!delta) break;
-      state.streamingParts[partId] = (state.streamingParts[partId] ?? "") + delta;
-      state.activePartId = partId;
+      convo.streamingParts[partId] = (convo.streamingParts[partId] ?? "") + delta;
+      convo.activePartId = partId;
       break;
     }
 
@@ -575,12 +607,13 @@ export function applyStreamEvent(
       const partId = String(data.partId ?? `part_${event.line}`);
       const phase = String(data.phase ?? "reply");
       const kind = String(data.kind ?? "text");
-      const value = typeof data.value === "string" ? data.value : state.streamingParts[partId] ?? "";
-      delete state.streamingParts[partId];
-      if (state.activePartId === partId) state.activePartId = null;
+      const value =
+        typeof data.value === "string" ? data.value : convo.streamingParts[partId] ?? "";
+      delete convo.streamingParts[partId];
+      if (convo.activePartId === partId) convo.activePartId = null;
 
       if (kind === "text" && value.trim().length > 0 && (phase === "reply" || phase === "narration")) {
-        state.messages.push({
+        convo.messages.push({
           id: `${partId}_${event.line}`,
           role: "agent",
           sender: agent,
@@ -592,7 +625,7 @@ export function applyStreamEvent(
     }
 
     case "call.requested": {
-      const run = getOrCreateCurrentRun(state, `run_${event.line}_${now}`, now);
+      const run = getOrCreateCurrentRun(state, agent, convo, `run_${event.line}_${now}`, now);
       const callId = String(data.callId ?? `call_${event.line}`);
       const cap = data.capability as Record<string, unknown> | undefined;
       const name = String(
@@ -605,10 +638,9 @@ export function applyStreamEvent(
       const slugFromInput =
         inputObj && typeof inputObj.slug === "string" ? inputObj.slug : undefined;
       if (slugFromInput && run.agent === "builder") {
-        // Tag forging/verification runs with the forged agent so they appear under that agent too.
         run.agent = slugFromInput;
       }
-      state.runningTool = name;
+      convo.runningTool = name;
       run.spans.push({
         id: callId,
         runId: run.id,
@@ -629,7 +661,7 @@ export function applyStreamEvent(
       const outcome = String(data.outcome ?? "completed");
       const run =
         state.runs.find((r) => r.spans.some((s) => s.id === callId)) ??
-        (state.activeRunId ? state.runs.find((r) => r.id === state.activeRunId) : undefined);
+        (convo.activeRunId ? state.runs.find((r) => r.id === convo.activeRunId) : undefined);
       const span = run?.spans.find((s) => s.id === callId);
       if (run && span) {
         span.status =
@@ -637,7 +669,7 @@ export function applyStreamEvent(
         span.endMs = Math.max(span.startMs + 1, now - run.startedAtMs);
         const detail = outcome === "completed" ? summarizeJson(data.output, 1200) || "ok" : outcome;
         span.detail = detail;
-        if (state.runningTool === span.name) state.runningTool = null;
+        if (convo.runningTool === span.name) convo.runningTool = null;
         addRunLog(
           run,
           outcome === "failed" ? "error" : outcome === "rejected" ? "warn" : "info",
@@ -657,7 +689,7 @@ export function applyStreamEvent(
     }
 
     case "interaction.opened": {
-      const run = getOrCreateCurrentRun(state, `run_${event.line}_${now}`, now);
+      const run = getOrCreateCurrentRun(state, agent, convo, `run_${event.line}_${now}`, now);
       const interactionId = String(data.interactionId ?? "");
       const req = (data.request as Record<string, unknown>) ?? {};
       const kind = String(req.kind ?? "approval");
@@ -671,6 +703,7 @@ export function applyStreamEvent(
         toolName: typeof req.toolName === "string" ? req.toolName : undefined,
         toolInput: req.toolInput !== undefined ? summarizeJson(req.toolInput) : undefined,
       };
+      state.pendingApprovalAgent = agent;
       state.approvalChoice = "approve";
       run.status = "paused";
       run.spans.push({
@@ -692,6 +725,7 @@ export function applyStreamEvent(
       const outcome = String(data.outcome ?? "answered");
       if (state.pendingApproval?.interactionId === interactionId) {
         state.pendingApproval = null;
+        state.pendingApprovalAgent = null;
       }
       const run = state.runs.find((r) => r.spans.some((s) => s.id === interactionId));
       const span = run?.spans.find((s) => s.id === interactionId);
@@ -724,12 +758,12 @@ export function applyStreamEvent(
             ? data.message
             : "";
       const isFailure = outcome === "failed" || outcome === "errored" || Boolean(errObj);
-      state.busy = false;
-      state.runningTool = null;
+      convo.busy = false;
+      convo.runningTool = null;
 
       const run =
         state.runs.find((r) => r.spans.some((s) => s.id === turnId)) ??
-        (state.activeRunId ? state.runs.find((r) => r.id === state.activeRunId) : undefined);
+        (convo.activeRunId ? state.runs.find((r) => r.id === convo.activeRunId) : undefined);
       if (run) {
         run.status = isFailure ? "failed" : "completed";
         run.endedAtMs = Math.max(run.startedAtMs + 1, now);
@@ -739,14 +773,19 @@ export function applyStreamEvent(
           turnSpan.endMs = Math.max(turnSpan.startMs + 1, now - run.startedAtMs);
           turnSpan.detail = errMsg ? errMsg.slice(0, 72) : outcome;
         }
-        addRunLog(run, isFailure ? "error" : "info", isFailure ? "turn.failed" : "turn.settled", errMsg || outcome);
+        addRunLog(
+          run,
+          isFailure ? "error" : "info",
+          isFailure ? "turn.failed" : "turn.settled",
+          errMsg || outcome,
+        );
       }
-      state.activeRunId = null;
+      convo.activeRunId = null;
 
       if (isFailure) {
         const hint =
           errObj && typeof errObj.hint === "string" ? `\n\n${errObj.hint}` : "";
-        state.messages.push({
+        convo.messages.push({
           id: `turn_err_${event.line}_${now}`,
           role: "error",
           sender: "error",
@@ -762,28 +801,28 @@ export function applyStreamEvent(
       const outcome = String(data.outcome ?? "completed");
       const errObj = data.error as Record<string, unknown> | undefined;
       if (outcome === "failed" || errObj) {
-        state.busy = false;
-        state.runningTool = null;
+        convo.busy = false;
+        convo.runningTool = null;
         const msg =
           errObj && typeof errObj.message === "string"
             ? errObj.message
             : "Session ended with an error.";
-        state.messages.push({
+        convo.messages.push({
           id: `sess_err_${event.line}_${now}`,
           role: "error",
           sender: "error",
           at: now,
           body: msg,
         });
-        const run = state.activeRunId
-          ? state.runs.find((r) => r.id === state.activeRunId)
+        const run = convo.activeRunId
+          ? state.runs.find((r) => r.id === convo.activeRunId)
           : undefined;
         if (run) {
           run.status = "failed";
           run.endedAtMs = now;
           addRunLog(run, "error", "session.ended", msg);
         }
-        state.activeRunId = null;
+        convo.activeRunId = null;
       }
       break;
     }
@@ -863,18 +902,20 @@ function markdownRows(frame: Frame, body: string, columns: number): RenderedRow[
 
 function buildChatRows(frame: Frame, state: StudioState, width: number): RenderedRow[] {
   const styles = frame.styles;
-  const muted = styles.style({ fg: MUTED, bg: BG });
-  const accent = styles.style({ fg: ACCENT, bg: BG, bold: true });
-  const red = styles.style({ fg: RED, bg: BG });
-  const plain = styles.style({ fg: FG, bg: BG });
+  const muted = styles.style({ fg: MUTED });
+  const accent = styles.style({ fg: ACCENT, bold: true });
+  const red = styles.style({ fg: RED });
+  const plain = styles.style({ fg: FG });
+  const key = agentKey(state.chatTarget);
+  const convo = getConversation(state, key);
   const rows: RenderedRow[] = [];
   const safeWidth = Math.max(16, width);
 
-  for (const msg of state.messages) {
+  for (const msg of convo.messages) {
     if (msg.role === "you") {
       rows.push({ line: [{ text: "you", style: muted }], code: false });
       const shown = easeOut(Math.max(0, Math.min(1, (Date.now() - msg.at) / 180)));
-      const bodyStyle = styles.style({ fg: mixHex(MUTED, FG, shown), bg: BG });
+      const bodyStyle = styles.style({ fg: mixHex(MUTED, FG, shown) });
       for (const rawLine of msg.body.split("\n")) {
         const wrapped = wrap(rawLine, safeWidth);
         for (const piece of wrapped.length > 0 ? wrapped : [""]) {
@@ -902,27 +943,26 @@ function buildChatRows(frame: Frame, state: StudioState, width: number): Rendere
     }
   }
 
-  if (state.busy) {
-    const responder = state.chatTarget ?? "builder";
-    const isForged = responder !== "builder";
+  if (convo.busy) {
+    const isForged = key !== "builder";
     rows.push({
-      line: [{ text: responder, style: isForged ? accent : muted }],
+      line: [{ text: key, style: isForged ? accent : muted }],
       code: false,
     });
 
-    if (state.activePartId && state.streamingParts[state.activePartId]) {
-      rows.push(...markdownRows(frame, state.streamingParts[state.activePartId] ?? "", safeWidth));
-    } else if (state.runningTool) {
+    if (convo.activePartId && convo.streamingParts[convo.activePartId]) {
+      rows.push(...markdownRows(frame, convo.streamingParts[convo.activePartId] ?? "", safeWidth));
+    } else if (convo.runningTool) {
       rows.push({
         line: [
-          { text: "· ", style: styles.style({ fg: ACCENT, bg: BG }) },
-          { text: state.runningTool, style: plain },
+          { text: "· ", style: styles.style({ fg: ACCENT }) },
+          { text: convo.runningTool, style: plain },
         ],
         code: false,
       });
     } else {
       const word = "Thinking";
-      const elapsed = Math.max(0, Date.now() - state.busySince);
+      const elapsed = Math.max(0, Date.now() - convo.busySince);
       const pos = ((elapsed / 900) % 1) * (word.length + 8) - 4;
       const shimmer: Line = [];
       for (let i = 0; i < word.length; i++) {
@@ -930,7 +970,7 @@ function buildChatRows(frame: Frame, state: StudioState, width: number): Rendere
         const lit = near * near * (3 - 2 * near);
         shimmer.push({
           text: word.charAt(i),
-          style: styles.style({ fg: mixHex(MUTED, FG, lit), bg: BG }),
+          style: styles.style({ fg: mixHex(MUTED, FG, lit) }),
         });
       }
       rows.push({ line: shimmer, code: false });
@@ -943,21 +983,20 @@ function buildChatRows(frame: Frame, state: StudioState, width: number): Rendere
 
 export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbacks): void {
   const styles = frame.styles;
-  const base = styles.style({ fg: FG, bg: BG });
-  const strong = styles.style({ fg: "#ffffff", bg: BG, bold: true });
-  const second = styles.style({ fg: SECOND, bg: BG });
-  const muted = styles.style({ fg: MUTED, bg: BG });
-  const faint = styles.style({ fg: FAINT, bg: BG });
-  const accent = styles.style({ fg: ACCENT, bg: BG, bold: true });
-  const green = styles.style({ fg: GREEN, bg: BG });
-  const red = styles.style({ fg: RED, bg: BG });
+  const base = styles.style({ fg: FG });
+  const strong = styles.style({ fg: "#ffffff", bold: true });
+  const second = styles.style({ fg: SECOND });
+  const muted = styles.style({ fg: MUTED });
+  const faint = styles.style({ fg: FAINT });
+  const accent = styles.style({ fg: ACCENT, bold: true });
+  const green = styles.style({ fg: GREEN });
+  const red = styles.style({ fg: RED });
   const raised = styles.style({ fg: FG, bg: RAISED });
   const raisedMuted = styles.style({ fg: MUTED, bg: RAISED });
   const panel = styles.style({ fg: FG, bg: PANEL });
 
-  fill(frame.cells, frame.rect, base);
-
-  if (state.busy || (state.toast && Date.now() - state.toastAt < 3000)) {
+  const anyBusy = Object.values(state.conversations).some((c) => c.busy);
+  if (anyBusy || (state.toast && Date.now() - state.toastAt < 3000)) {
     frame.animate();
   }
 
@@ -1222,6 +1261,7 @@ function renderChatView(
     panel: number;
   },
 ): void {
+  const convo = getConversation(state, agentKey(state.chatTarget));
   const prefix = state.chatTarget ? `${state.chatTarget} › ` : "› ";
   const prefixStyle = frame.styles.style({
     fg: state.chatTarget ? ACCENT : SECOND,
@@ -1235,15 +1275,15 @@ function renderChatView(
       id: "composer",
       label: "Message",
       autoFocus: state.pendingApproval === null,
-      value: state.draft,
+      value: convo.draft,
       onValueChange: (value) => {
-        state.draft = value;
+        convo.draft = value;
         state.editedAt = Date.now();
       },
       onSubmit: (value) => {
         const trimmed = value.trim();
         if (!trimmed) return;
-        state.draft = "";
+        convo.draft = "";
         cb.onSend(trimmed);
       },
     },
@@ -1266,7 +1306,7 @@ function renderChatView(
         rows: fieldRows,
       });
 
-      if (state.draft.length === 0) {
+      if (convo.draft.length === 0) {
         const placeholder = state.chatTarget
           ? `Message ${state.chatTarget} (esc to return to builder)`
           : "Ask to build an agent, or press Tab to open Agents";
@@ -1671,8 +1711,10 @@ function renderTraceTimeline(
   visible.forEach((span, idx) => {
     const y = rect.y + 2 + idx;
     const isSelected = idx === state.selectedSpanIndex;
-    const rowBg = isSelected ? "#181818" : idx % 2 === 0 ? BG : PANEL;
-    fill(frame.cells, { x: rect.x, y, columns: rect.columns, rows: 1 }, frame.styles.style({ bg: rowBg }));
+    const rowBg = isSelected ? "#1c1c1c" : idx % 2 === 1 ? PANEL : undefined;
+    if (rowBg) {
+      fill(frame.cells, { x: rect.x, y, columns: rect.columns, rows: 1 }, frame.styles.style({ bg: rowBg }));
+    }
 
     const label = span.name.slice(0, gutter - 2);
     text(
@@ -1834,7 +1876,7 @@ function renderLogsPanel(
               row.level === "error"
                 ? palette.red
                 : row.level === "warn"
-                  ? frame.styles.style({ fg: AMBER, bg: BG })
+                  ? frame.styles.style({ fg: AMBER })
                   : palette.muted;
             x = text(frame, x, y, `${row.level.padEnd(5)}  `, levelStyle, vp.rect);
             const evLabel =
