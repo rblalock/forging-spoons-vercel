@@ -23,8 +23,7 @@ import {
 } from "tui";
 import type { ForgeStatus, SpoonRecord, StreamEvent } from "./protocol.ts";
 
-// Monochrome Vercel palette (matches tui-sdk assistant.ts & logs.ts):
-// one background, layered greys, one blue accent, green for live, red for errors.
+// Monochrome Vercel palette (matches tui-sdk assistant.ts, trace.ts & logs.ts):
 const BG = "#0a0a0a";
 const PANEL = "#111111";
 const RAISED = "#141414";
@@ -74,6 +73,7 @@ export interface ChatMessage {
 
 export interface TraceSpan {
   id: string;
+  runId: string;
   agent: string;
   kind: "turn" | "tool" | "agent" | "approval";
   name: string;
@@ -85,11 +85,25 @@ export interface TraceSpan {
 
 export interface LogEntry {
   id: string;
+  runId: string;
   at: string;
   agent: string;
   level: "info" | "warn" | "error";
   event: string;
   detail: string;
+}
+
+export interface RunRecord {
+  id: string;
+  sessionId: string;
+  agent: string;
+  prompt: string;
+  startedAtClock: string;
+  startedAtMs: number;
+  endedAtMs?: number;
+  status: "running" | "completed" | "failed" | "paused";
+  spans: TraceSpan[];
+  logs: LogEntry[];
 }
 
 export interface PendingInteraction {
@@ -99,6 +113,8 @@ export interface PendingInteraction {
   toolName?: string;
   toolInput?: string;
 }
+
+export type AgentsFocus = "agents" | "runs" | "detail";
 
 export interface StudioState {
   tab: "chat" | "agents";
@@ -112,8 +128,19 @@ export interface StudioState {
   chatTarget: string | null;
   /** Which agent is highlighted in the Agents tab ("builder" or a spoon slug). */
   inspectedAgent: string;
-  /** Selected span index in the Agents trace timeline. */
+  /** Which pane is active on the Agents tab: agents list -> runs list -> trace/logs detail. */
+  agentsPane: AgentsFocus;
+  /** Highlighted run id in the runs list. */
+  selectedRunId: string;
+  /** Drilled-down run id (non-null when viewing trace & logs for one run). */
+  drilledRunId: string | null;
+  /** Selected span index inside the drilled-down run's trace waterfall. */
   selectedSpanIndex: number;
+  /** Last user prompt sent (used to label the next run). */
+  lastPrompt: string;
+  /** Current in-flight run id. */
+  activeRunId: string | null;
+  runs: RunRecord[];
   messages: ChatMessage[];
   streamingParts: Record<string, string>;
   activePartId: string | null;
@@ -122,9 +149,6 @@ export interface StudioState {
   busySince: number;
   runningTool: string | null;
   editedAt: number;
-  traceOriginMs: number;
-  spans: TraceSpan[];
-  logs: LogEntry[];
   pendingApproval: PendingInteraction | null;
   approvalChoice: "approve" | "deny";
   toast: string;
@@ -148,6 +172,11 @@ function nowClock(): string {
   const mm = String(d.getMinutes()).padStart(2, "0");
   const ss = String(d.getSeconds()).padStart(2, "0");
   return `${hh}:${mm}:${ss}`;
+}
+
+function shortSession(sessionId: string): string {
+  if (!sessionId) return "local";
+  return sessionId.length > 10 ? sessionId.slice(-8) : sessionId;
 }
 
 function channelVal(color: string, at: number): number {
@@ -234,77 +263,167 @@ export function createStudioState(options: {
   initialSpoons?: SpoonRecord[];
 }): StudioState {
   const spoons = options.initialSpoons ?? [];
-  const baseTime = Date.now();
-  const demoSpans: TraceSpan[] = options.demo
+  const now = Date.now();
+  const demoRuns: RunRecord[] = options.demo
     ? [
         {
-          id: "demo_turn",
+          id: "demo_run_2",
+          sessionId: "sess_demo_01",
           agent: "hn-launch-scout",
-          kind: "turn",
-          name: "turn",
+          prompt: "What AI launches are trending on HN right now?",
+          startedAtClock: nowClock(),
+          startedAtMs: now - 4200,
+          endedAtMs: now - 1100,
           status: "completed",
-          startMs: 0,
-          endMs: 1420,
-          detail: "completed",
+          spans: [
+            {
+              id: "d2_turn",
+              runId: "demo_run_2",
+              agent: "hn-launch-scout",
+              kind: "turn",
+              name: "hn-launch-scout.turn",
+              status: "completed",
+              startMs: 0,
+              endMs: 3100,
+              detail: "completed",
+            },
+            {
+              id: "d2_act",
+              runId: "demo_run_2",
+              agent: "hn-launch-scout",
+              kind: "tool",
+              name: "activate_spoon",
+              status: "completed",
+              startMs: 40,
+              endMs: 85,
+              detail: "hn-launch-scout",
+            },
+            {
+              id: "d2_runner",
+              runId: "demo_run_2",
+              agent: "hn-launch-scout",
+              kind: "agent",
+              name: "spoon_runner",
+              status: "completed",
+              startMs: 110,
+              endMs: 2890,
+              detail: "3 matching AI launches found",
+            },
+          ],
+          logs: [
+            {
+              id: "dl2_3",
+              runId: "demo_run_2",
+              at: nowClock(),
+              agent: "hn-launch-scout",
+              level: "info",
+              event: "spoon_runner (2.78 s)",
+              detail: "3 matching AI launches found",
+            },
+            {
+              id: "dl2_2",
+              runId: "demo_run_2",
+              at: nowClock(),
+              agent: "hn-launch-scout",
+              level: "info",
+              event: "activate_spoon (45 ms)",
+              detail: "activeSlug=hn-launch-scout",
+            },
+            {
+              id: "dl2_1",
+              runId: "demo_run_2",
+              at: nowClock(),
+              agent: "hn-launch-scout",
+              level: "info",
+              event: "turn.started",
+              detail: "target=hn-launch-scout",
+            },
+          ],
         },
         {
-          id: "demo_forge",
+          id: "demo_run_1",
+          sessionId: "sess_demo_01",
           agent: "hn-launch-scout",
-          kind: "tool",
-          name: "forge_spoon",
+          prompt: "Forge hn-launch-scout with fetch_hn_top and daily schedule",
+          startedAtClock: nowClock(),
+          startedAtMs: now - 16000,
+          endedAtMs: now - 14580,
           status: "completed",
-          startMs: 110,
-          endMs: 580,
-          detail: "created hn-launch-scout (11 files)",
-        },
-        {
-          id: "demo_verify",
-          agent: "hn-launch-scout",
-          kind: "tool",
-          name: "verify_spoon",
-          status: "completed",
-          startMs: 610,
-          endMs: 920,
-          detail: "all checks passed",
-        },
-        {
-          id: "demo_approve",
-          agent: "hn-launch-scout",
-          kind: "approval",
-          name: "ship_spoon",
-          status: "completed",
-          startMs: 940,
-          endMs: 1380,
-          detail: "approved",
-        },
-      ]
-    : [];
-
-  const demoLogs: LogEntry[] = options.demo
-    ? [
-        {
-          id: "dlog1",
-          at: nowClock(),
-          agent: "hn-launch-scout",
-          level: "info",
-          event: "forge_spoon",
-          detail: "generated blueprint & sandbox files",
-        },
-        {
-          id: "dlog2",
-          at: nowClock(),
-          agent: "hn-launch-scout",
-          level: "info",
-          event: "verify_spoon",
-          detail: "sandbox syntax checks passed",
-        },
-        {
-          id: "dlog3",
-          at: nowClock(),
-          agent: "hn-launch-scout",
-          level: "info",
-          event: "ship_spoon",
-          detail: "activated live via spoon_runner",
+          spans: [
+            {
+              id: "d1_turn",
+              runId: "demo_run_1",
+              agent: "hn-launch-scout",
+              kind: "turn",
+              name: "builder.turn",
+              status: "completed",
+              startMs: 0,
+              endMs: 1420,
+              detail: "completed",
+            },
+            {
+              id: "d1_forge",
+              runId: "demo_run_1",
+              agent: "hn-launch-scout",
+              kind: "tool",
+              name: "forge_spoon",
+              status: "completed",
+              startMs: 110,
+              endMs: 580,
+              detail: "created hn-launch-scout",
+            },
+            {
+              id: "d1_verify",
+              runId: "demo_run_1",
+              agent: "hn-launch-scout",
+              kind: "tool",
+              name: "verify_spoon",
+              status: "completed",
+              startMs: 610,
+              endMs: 920,
+              detail: "syntax checks passed",
+            },
+            {
+              id: "d1_ship",
+              runId: "demo_run_1",
+              agent: "hn-launch-scout",
+              kind: "approval",
+              name: "ship_spoon",
+              status: "completed",
+              startMs: 940,
+              endMs: 1380,
+              detail: "approved",
+            },
+          ],
+          logs: [
+            {
+              id: "dl1_3",
+              runId: "demo_run_1",
+              at: nowClock(),
+              agent: "hn-launch-scout",
+              level: "info",
+              event: "ship_spoon (440 ms)",
+              detail: "activated live via spoon_runner",
+            },
+            {
+              id: "dl1_2",
+              runId: "demo_run_1",
+              at: nowClock(),
+              agent: "hn-launch-scout",
+              level: "info",
+              event: "verify_spoon (310 ms)",
+              detail: "sandbox syntax checks passed",
+            },
+            {
+              id: "dl1_1",
+              runId: "demo_run_1",
+              at: nowClock(),
+              agent: "hn-launch-scout",
+              level: "info",
+              event: "forge_spoon (470 ms)",
+              detail: "generated blueprint & sandbox files",
+            },
+          ],
         },
       ]
     : [];
@@ -319,14 +438,20 @@ export function createStudioState(options: {
     spoons,
     chatTarget: null,
     inspectedAgent: spoons[0]?.slug ?? "builder",
+    agentsPane: "agents",
+    selectedRunId: demoRuns[0]?.id ?? "",
+    drilledRunId: null,
     selectedSpanIndex: 0,
+    lastPrompt: "",
+    activeRunId: null,
+    runs: demoRuns,
     messages: [
       {
         id: "welcome",
         role: "agent",
         sender: "builder",
         at: -10_000,
-        body: "Describe an agent to build, or press **Tab** to open **Agents** and talk directly to one you already created.",
+        body: "Describe an agent to build, or press **Tab** to open **Agents** and inspect runs or chat directly with one you created.",
       },
     ],
     streamingParts: {},
@@ -336,9 +461,6 @@ export function createStudioState(options: {
     busySince: 0,
     runningTool: null,
     editedAt: 0,
-    traceOriginMs: baseTime,
-    spans: demoSpans,
-    logs: demoLogs,
     pendingApproval: null,
     approvalChoice: "approve",
     toast: "",
@@ -353,22 +475,45 @@ export function setToast(state: StudioState, message: string): void {
   state.toastAt = Date.now();
 }
 
-function pushLog(
-  state: StudioState,
+function getOrCreateCurrentRun(state: StudioState, fallbackId: string, now: number): RunRecord {
+  if (state.activeRunId) {
+    const existing = state.runs.find((r) => r.id === state.activeRunId);
+    if (existing) return existing;
+  }
+  const agent = state.chatTarget ?? "builder";
+  const run: RunRecord = {
+    id: fallbackId,
+    sessionId: state.sessionId ?? "local",
+    agent,
+    prompt: state.lastPrompt || "(message)",
+    startedAtClock: nowClock(),
+    startedAtMs: now,
+    status: "running",
+    spans: [],
+    logs: [],
+  };
+  state.runs.unshift(run);
+  if (state.runs.length > 50) state.runs.pop();
+  state.activeRunId = run.id;
+  return run;
+}
+
+function addRunLog(
+  run: RunRecord,
   level: LogEntry["level"],
   event: string,
   detail: string,
 ): void {
-  const agent = state.chatTarget ?? "builder";
-  state.logs.unshift({
-    id: `log_${Date.now()}_${state.logs.length}`,
+  run.logs.unshift({
+    id: `log_${Date.now()}_${run.logs.length}`,
+    runId: run.id,
     at: nowClock(),
-    agent,
+    agent: run.agent,
     level,
     event,
     detail,
   });
-  if (state.logs.length > 150) state.logs.pop();
+  if (run.logs.length > 80) run.logs.pop();
 }
 
 export function applyStreamEvent(
@@ -382,23 +527,37 @@ export function applyStreamEvent(
 
   switch (event.type) {
     case "turn.started": {
-      if (state.spans.length === 0) {
-        state.traceOriginMs = now;
-      }
+      const turnId = String(data.turnId ?? `turn_${event.line}_${now}`);
+      const runId = `${state.sessionId ?? "local"}:${turnId}`;
+      const run: RunRecord = {
+        id: runId,
+        sessionId: state.sessionId ?? "local",
+        agent,
+        prompt: state.lastPrompt || "(message)",
+        startedAtClock: nowClock(),
+        startedAtMs: now,
+        status: "running",
+        spans: [
+          {
+            id: turnId,
+            runId,
+            agent,
+            kind: "turn",
+            name: agent === "builder" ? "builder.turn" : `${agent}.turn`,
+            status: "running",
+            startMs: 0,
+            detail: "running",
+          },
+        ],
+        logs: [],
+      };
+      state.runs.unshift(run);
+      if (state.runs.length > 50) state.runs.pop();
+      state.activeRunId = runId;
       state.busy = true;
       state.busySince = now;
       state.runningTool = null;
-      state.spans.unshift({
-        id: String(data.turnId ?? `turn_${event.line}`),
-        agent,
-        kind: "turn",
-        name: agent === "builder" ? "builder.turn" : `${agent}.turn`,
-        status: "running",
-        startMs: Math.max(0, now - state.traceOriginMs),
-        detail: "running",
-      });
-      if (state.spans.length > 80) state.spans.pop();
-      pushLog(state, "info", "turn.started", `target=${agent}`);
+      addRunLog(run, "info", "turn.started", `target=${agent}`);
       break;
     }
 
@@ -432,6 +591,7 @@ export function applyStreamEvent(
     }
 
     case "call.requested": {
+      const run = getOrCreateCurrentRun(state, `run_${event.line}_${now}`, now);
       const callId = String(data.callId ?? `call_${event.line}`);
       const cap = data.capability as Record<string, unknown> | undefined;
       const name = String(
@@ -443,35 +603,41 @@ export function applyStreamEvent(
       const inputObj = data.input as Record<string, unknown> | undefined;
       const slugFromInput =
         inputObj && typeof inputObj.slug === "string" ? inputObj.slug : undefined;
-      const spanAgent = slugFromInput ?? agent;
+      if (slugFromInput && run.agent === "builder") {
+        // Tag forging/verification runs with the forged agent so they appear under that agent too.
+        run.agent = slugFromInput;
+      }
       state.runningTool = name;
-      state.spans.unshift({
+      run.spans.push({
         id: callId,
-        agent: spanAgent,
+        runId: run.id,
+        agent: slugFromInput ?? run.agent,
         kind: cap?.kind === "agent" || name === "spoon_runner" ? "agent" : "tool",
         name,
         status: "running",
-        startMs: Math.max(0, now - state.traceOriginMs),
+        startMs: Math.max(0, now - run.startedAtMs),
         detail: summarizeJson(data.input),
       });
-      if (state.spans.length > 80) state.spans.pop();
-      pushLog(state, "info", name, summarizeJson(data.input) || "started");
+      addRunLog(run, "info", name, summarizeJson(data.input) || "started");
       break;
     }
 
     case "call.settled": {
       const callId = String(data.callId ?? "");
       const outcome = String(data.outcome ?? "completed");
-      const span = state.spans.find((s) => s.id === callId);
-      if (span) {
+      const run =
+        state.runs.find((r) => r.spans.some((s) => s.id === callId)) ??
+        (state.activeRunId ? state.runs.find((r) => r.id === state.activeRunId) : undefined);
+      const span = run?.spans.find((s) => s.id === callId);
+      if (run && span) {
         span.status =
           outcome === "failed" ? "failed" : outcome === "rejected" ? "rejected" : "completed";
-        span.endMs = Math.max(span.startMs + 1, now - state.traceOriginMs);
+        span.endMs = Math.max(span.startMs + 1, now - run.startedAtMs);
         const detail = outcome === "completed" ? summarizeJson(data.output) || "ok" : outcome;
         span.detail = detail;
         if (state.runningTool === span.name) state.runningTool = null;
-        pushLog(
-          state,
+        addRunLog(
+          run,
           outcome === "failed" ? "error" : outcome === "rejected" ? "warn" : "info",
           `${span.name} (${formatDuration(span.endMs - span.startMs)})`,
           detail,
@@ -489,6 +655,7 @@ export function applyStreamEvent(
     }
 
     case "interaction.opened": {
+      const run = getOrCreateCurrentRun(state, `run_${event.line}_${now}`, now);
       const interactionId = String(data.interactionId ?? "");
       const req = (data.request as Record<string, unknown>) ?? {};
       const kind = String(req.kind ?? "approval");
@@ -503,16 +670,18 @@ export function applyStreamEvent(
         toolInput: req.toolInput !== undefined ? summarizeJson(req.toolInput) : undefined,
       };
       state.approvalChoice = "approve";
-      state.spans.unshift({
+      run.status = "paused";
+      run.spans.push({
         id: interactionId || `hitl_${event.line}`,
-        agent,
+        runId: run.id,
+        agent: run.agent,
         kind: "approval",
         name: String(req.toolName ?? "approval"),
         status: "paused",
-        startMs: Math.max(0, now - state.traceOriginMs),
+        startMs: Math.max(0, now - run.startedAtMs),
         detail: prompt,
       });
-      pushLog(state, "warn", "approval.opened", prompt);
+      addRunLog(run, "warn", "approval.opened", prompt);
       break;
     }
 
@@ -522,13 +691,15 @@ export function applyStreamEvent(
       if (state.pendingApproval?.interactionId === interactionId) {
         state.pendingApproval = null;
       }
-      const span = state.spans.find((s) => s.id === interactionId);
-      if (span) {
+      const run = state.runs.find((r) => r.spans.some((s) => s.id === interactionId));
+      const span = run?.spans.find((s) => s.id === interactionId);
+      if (run && span) {
+        run.status = "running";
         span.status = outcome === "denied" ? "rejected" : "completed";
-        span.endMs = Math.max(span.startMs + 1, now - state.traceOriginMs);
+        span.endMs = Math.max(span.startMs + 1, now - run.startedAtMs);
         span.detail = outcome;
+        addRunLog(run, outcome === "denied" ? "warn" : "info", "approval.settled", outcome);
       }
-      pushLog(state, outcome === "denied" ? "warn" : "info", "approval.settled", outcome);
       break;
     }
 
@@ -554,12 +725,22 @@ export function applyStreamEvent(
       state.busy = false;
       state.runningTool = null;
 
-      const span = state.spans.find((s) => s.id === turnId);
-      if (span) {
-        span.status = isFailure ? "failed" : "completed";
-        span.endMs = Math.max(span.startMs + 1, now - state.traceOriginMs);
-        span.detail = errMsg ? errMsg.slice(0, 72) : outcome;
+      const run =
+        state.runs.find((r) => r.spans.some((s) => s.id === turnId)) ??
+        (state.activeRunId ? state.runs.find((r) => r.id === state.activeRunId) : undefined);
+      if (run) {
+        run.status = isFailure ? "failed" : "completed";
+        run.endedAtMs = Math.max(run.startedAtMs + 1, now);
+        const turnSpan = run.spans.find((s) => s.id === turnId || s.kind === "turn");
+        if (turnSpan) {
+          turnSpan.status = isFailure ? "failed" : "completed";
+          turnSpan.endMs = Math.max(turnSpan.startMs + 1, now - run.startedAtMs);
+          turnSpan.detail = errMsg ? errMsg.slice(0, 72) : outcome;
+        }
+        addRunLog(run, isFailure ? "error" : "info", isFailure ? "turn.failed" : "turn.settled", errMsg || outcome);
       }
+      state.activeRunId = null;
+
       if (isFailure) {
         const hint =
           errObj && typeof errObj.hint === "string" ? `\n\n${errObj.hint}` : "";
@@ -570,9 +751,6 @@ export function applyStreamEvent(
           at: now,
           body: `${errMsg || "Turn failed."}${hint}`,
         });
-        pushLog(state, "error", "turn.failed", errMsg || outcome);
-      } else {
-        pushLog(state, "info", "turn.settled", outcome);
       }
       onRefreshNeeded?.();
       break;
@@ -595,7 +773,15 @@ export function applyStreamEvent(
           at: now,
           body: msg,
         });
-        pushLog(state, "error", "session.ended", msg);
+        const run = state.activeRunId
+          ? state.runs.find((r) => r.id === state.activeRunId)
+          : undefined;
+        if (run) {
+          run.status = "failed";
+          run.endedAtMs = now;
+          addRunLog(run, "error", "session.ended", msg);
+        }
+        state.activeRunId = null;
       }
       break;
     }
@@ -615,6 +801,13 @@ function summarizeJson(value: unknown): string {
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`;
   return `${(ms / 1000).toFixed(2)} s`;
+}
+
+function runsForAgent(state: StudioState, agentSlug: string): RunRecord[] {
+  if (agentSlug === "builder") return state.runs;
+  return state.runs.filter(
+    (r) => r.agent === agentSlug || r.spans.some((s) => s.agent === agentSlug),
+  );
 }
 
 interface RenderedRow {
@@ -651,7 +844,12 @@ function markdownRows(frame: Frame, body: string, columns: number): RenderedRow[
     if (here && !before) rows.push({ line: [], code: true });
     if (!here && before && rows[rows.length - 1]?.code === true) rows.push({ line: [], code: true });
     rows.push({
-      line: inCode[idx] === true ? [{ text: line[1]?.text ?? "", style: frame.styles.style({ fg: FG, bg: PANEL }) }] : here ? [] : line,
+      line:
+        inCode[idx] === true
+          ? [{ text: line[1]?.text ?? "", style: frame.styles.style({ fg: FG, bg: PANEL }) }]
+          : here
+            ? []
+            : line,
       code: here,
     });
   });
@@ -719,7 +917,6 @@ function buildChatRows(frame: Frame, state: StudioState, width: number): Rendere
         code: false,
       });
     } else {
-      // Shimmer "Thinking" from tui-sdk assistant.ts
       const word = "Thinking";
       const elapsed = Math.max(0, Date.now() - state.busySince);
       const pos = ((elapsed / 900) % 1) * (word.length + 8) - 4;
@@ -765,7 +962,7 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
   const margin = 2;
   const width = Math.max(20, columns - margin * 2);
 
-  // Header row (y = 1) — clean, minimal, unmistakable active target
+  // Header row (y = 1)
   let hx = text(frame, margin, 1, "forging spoons", strong);
   hx += 3;
 
@@ -777,7 +974,6 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
   const agentsX = hx + chatLabel.length + 3;
   text(frame, agentsX, 1, agentsLabel, state.tab === "agents" ? strong : muted);
 
-  // Right side of header: active chat target + connection status
   const envLabel =
     state.connection === "connected"
       ? state.status?.runtime === "vercel"
@@ -804,7 +1000,6 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
     text(frame, cur, 1, envLabel, muted);
   }
 
-  // Body area: y = 3 .. rows - 2
   const bodyRect: Rect = { x: margin, y: 3, columns: width, rows: Math.max(4, rows - 4) };
 
   if (state.tab === "chat") {
@@ -818,7 +1013,6 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
       raisedMuted,
       panel,
     });
-    // Focus sentinel for Tab → Agents (and clickable label in header)
     Button.Root(
       frame,
       {
@@ -826,10 +1020,14 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
         label: agentsLabel,
         onFocus: () => {
           state.tab = "agents";
+          state.agentsPane = "agents";
+          state.drilledRunId = null;
           frame.animate();
         },
         onPress: () => {
           state.tab = "agents";
+          state.agentsPane = "agents";
+          state.drilledRunId = null;
           frame.animate();
         },
       },
@@ -854,7 +1052,6 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
       red,
       panel,
     });
-    // Focus sentinel for Tab → Chat (and clickable label in header)
     Button.Root(
       frame,
       {
@@ -895,18 +1092,36 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
     }
     fx = text(frame, fx, footerY, "ctrl+c", muted);
     text(frame, fx, footerY, " quit", faint);
-  } else {
-    let fx = text(frame, margin, footerY, "tab", muted);
-    fx = text(frame, fx, footerY, " chat   ", faint);
-    fx = text(frame, fx, footerY, "enter", muted);
-    fx = text(frame, fx, footerY, " chat with agent   ", faint);
+  } else if (state.drilledRunId) {
+    let fx = text(frame, margin, footerY, "esc / ←", muted);
+    fx = text(frame, fx, footerY, " sessions   ", faint);
     fx = text(frame, fx, footerY, "[ ]", muted);
     fx = text(frame, fx, footerY, " inspect span   ", faint);
+    fx = text(frame, fx, footerY, "tab", muted);
+    fx = text(frame, fx, footerY, " chat   ", faint);
+    fx = text(frame, fx, footerY, "ctrl+c", muted);
+    text(frame, fx, footerY, " quit", faint);
+  } else if (state.agentsPane === "runs") {
+    let fx = text(frame, margin, footerY, "enter / →", muted);
+    fx = text(frame, fx, footerY, " open trace & logs   ", faint);
+    fx = text(frame, fx, footerY, "esc / ←", muted);
+    fx = text(frame, fx, footerY, " agents   ", faint);
+    fx = text(frame, fx, footerY, "tab", muted);
+    fx = text(frame, fx, footerY, " chat   ", faint);
+    fx = text(frame, fx, footerY, "ctrl+c", muted);
+    text(frame, fx, footerY, " quit", faint);
+  } else {
+    let fx = text(frame, margin, footerY, "enter", muted);
+    fx = text(frame, fx, footerY, " chat with agent   ", faint);
+    fx = text(frame, fx, footerY, "→", muted);
+    fx = text(frame, fx, footerY, " sessions   ", faint);
+    fx = text(frame, fx, footerY, "tab", muted);
+    fx = text(frame, fx, footerY, " chat   ", faint);
     fx = text(frame, fx, footerY, "ctrl+c", muted);
     text(frame, fx, footerY, " quit", faint);
   }
 
-  if (state.tokensIn + state.tokensOut > 0 && columns > 68) {
+  if (state.tokensIn + state.tokensOut > 0 && columns > 72) {
     const tok = `${state.tokensIn + state.tokensOut} tokens`;
     text(frame, columns - margin - tok.length, footerY, tok, faint);
   }
@@ -972,7 +1187,14 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
               rows: 2,
             }),
         );
-        text(frame, inner.x, inner.y + 7, "enter confirms · esc denies · or 👍 / 👎 on iMessage", faint, inner);
+        text(
+          frame,
+          inner.x,
+          inner.y + 7,
+          "enter confirms · esc denies · or 👍 / 👎 on iMessage",
+          faint,
+          inner,
+        );
       });
     },
   );
@@ -1123,46 +1345,82 @@ function renderAgentsView(
     state.inspectedAgent = items[0]?.value ?? "builder";
   }
 
-  text(frame, listCol.x, listCol.y, "agents", palette.muted);
-  Listbox.Root(
-    frame,
-    {
-      id: "agents-list",
-      label: "Agents",
-      autoFocus: state.pendingApproval === null,
-      items,
-      highlighted: state.inspectedAgent,
-      onHighlight: (val) => {
-        state.inspectedAgent = val;
-        state.selectedSpanIndex = 0;
-      },
-      onValueChange: (val) => {
-        state.inspectedAgent = val;
-        state.tab = "chat";
-        cb.onTargetAgent(val === "builder" ? null : val);
-        frame.animate();
-      },
-    },
-    (root) => {
-      Listbox.Content(root, {
-        x: listCol.x,
-        y: listCol.y + 1,
-        columns: listCol.columns,
-        rows: Math.max(1, listCol.rows - 1),
-      });
-    },
-  );
+  const agentRuns = runsForAgent(state, state.inspectedAgent);
+  if (!agentRuns.some((r) => r.id === state.selectedRunId)) {
+    state.selectedRunId = agentRuns[0]?.id ?? "";
+  }
+  const drilledRun = state.drilledRunId
+    ? (agentRuns.find((r) => r.id === state.drilledRunId) ?? null)
+    : null;
+  if (state.drilledRunId && !drilledRun) {
+    state.drilledRunId = null;
+    state.agentsPane = "agents";
+  }
 
-  // Right pane: summary header + trace timeline + logs
+  // Left column: interactive Listbox when focused on agents, clean static list otherwise
+  text(
+    frame,
+    listCol.x,
+    listCol.y,
+    "agents",
+    state.agentsPane === "agents" ? palette.strong : palette.muted,
+  );
+  if (state.agentsPane === "agents") {
+    Listbox.Root(
+      frame,
+      {
+        id: "agents-list",
+        label: "Agents",
+        autoFocus: state.pendingApproval === null,
+        items,
+        highlighted: state.inspectedAgent,
+        onHighlight: (val) => {
+          if (val !== state.inspectedAgent) {
+            state.inspectedAgent = val;
+            state.drilledRunId = null;
+            state.selectedSpanIndex = 0;
+          }
+        },
+        onValueChange: (val) => {
+          state.inspectedAgent = val;
+          state.tab = "chat";
+          cb.onTargetAgent(val === "builder" ? null : val);
+          frame.animate();
+        },
+      },
+      (root) => {
+        Listbox.Content(root, {
+          x: listCol.x,
+          y: listCol.y + 1,
+          columns: listCol.columns,
+          rows: Math.max(1, listCol.rows - 1),
+        });
+      },
+    );
+  } else {
+    items.slice(0, Math.max(1, listCol.rows - 1)).forEach((item, idx) => {
+      const y = listCol.y + 1 + idx;
+      const isInspected = item.value === state.inspectedAgent;
+      text(
+        frame,
+        listCol.x,
+        y,
+        item.label,
+        isInspected ? palette.strong : palette.muted,
+        listCol,
+      );
+    });
+  }
+
+  // Right pane: summary header + either Sessions/Runs list OR drilled-down Trace + Logs
   const spoon =
     state.inspectedAgent === "builder"
       ? null
       : (state.spoons.find((s) => s.slug === state.inspectedAgent) ?? null);
 
-  const [summaryRect, traceRect, logsRect] = split(detailCol, "rows", [3, -1, -1], 1);
-  if (!summaryRect || !traceRect || !logsRect) return;
+  const [summaryRect, contentRect] = split(detailCol, "rows", [3, -1], 1);
+  if (!summaryRect || !contentRect) return;
 
-  // Summary (2 clean lines)
   if (spoon) {
     const statusText =
       spoon.status === "live" || spoon.status === "deployed"
@@ -1216,27 +1474,124 @@ function renderAgentsView(
     );
   }
 
-  // Trace timeline (modeled on tui-sdk trace.ts + shared/span.ts)
-  const agentSpans =
-    state.inspectedAgent === "builder"
-      ? state.spans
-      : state.spans.filter((s) => s.agent === state.inspectedAgent);
+  if (drilledRun) {
+    // Level 2: Drilled into a single run -> tight Trace waterfall + Logs
+    const [crumbRect, traceRect, logsRect] = split(contentRect, "rows", [1, -1, -1], 1);
+    if (!crumbRect || !traceRect || !logsRect) return;
 
-  renderTraceTimeline(frame, traceRect, agentSpans, state, palette);
+    const dur = formatDuration((drilledRun.endedAtMs ?? Date.now()) - drilledRun.startedAtMs);
+    let cx = text(frame, crumbRect.x, crumbRect.y, "← sessions / ", palette.muted, crumbRect);
+    cx = text(
+      frame,
+      cx,
+      crumbRect.y,
+      `${drilledRun.startedAtClock} · ${shortSession(drilledRun.sessionId)}`,
+      palette.strong,
+      crumbRect,
+    );
+    text(
+      frame,
+      cx,
+      crumbRect.y,
+      ` · ${dur} · "${drilledRun.prompt.slice(0, 40)}"`,
+      palette.second,
+      crumbRect,
+    );
 
-  // Logs stream (modeled on tui-sdk logs.ts)
-  const agentLogs =
-    state.inspectedAgent === "builder"
-      ? state.logs
-      : state.logs.filter((l) => l.agent === state.inspectedAgent);
+    renderTraceTimeline(frame, traceRect, drilledRun, state, palette);
+    renderLogsPanel(frame, logsRect, drilledRun.logs, palette);
+    return;
+  }
 
-  renderLogsPanel(frame, logsRect, agentLogs, palette);
+  // Level 1: Sessions / Runs list for this agent
+  const titleStyle = state.agentsPane === "runs" ? palette.strong : palette.muted;
+  let rx = text(frame, contentRect.x, contentRect.y, "sessions & runs", titleStyle, contentRect);
+  text(
+    frame,
+    rx,
+    contentRect.y,
+    `  ${agentRuns.length} run${agentRuns.length === 1 ? "" : "s"}`,
+    palette.faint,
+    contentRect,
+  );
+
+  if (agentRuns.length === 0) {
+    text(
+      frame,
+      contentRect.x,
+      contentRect.y + 2,
+      "No runs yet. Press Enter on this agent to start chatting.",
+      palette.faint,
+      contentRect,
+    );
+    return;
+  }
+
+  const promptWidth = Math.max(16, contentRect.columns - 42);
+  const runItems = agentRuns.map((run) => {
+    const dur = formatDuration((run.endedAtMs ?? Date.now()) - run.startedAtMs).padStart(7);
+    const dot =
+      run.status === "failed" ? "✕" : run.status === "running" ? "◌" : run.status === "paused" ? "⏸" : "●";
+    const promptPreview =
+      run.prompt.length > promptWidth
+        ? `${run.prompt.slice(0, promptWidth - 1)}…`
+        : run.prompt.padEnd(promptWidth);
+    const spanCount = `${run.spans.length}sp`.padStart(4);
+    return {
+      value: run.id,
+      label: `${dot} ${run.startedAtClock}  ${shortSession(run.sessionId).padEnd(8)}  ${promptPreview}  ${dur}  ${spanCount}`,
+    };
+  });
+
+  if (state.agentsPane === "runs") {
+    Listbox.Root(
+      frame,
+      {
+        id: "runs-list",
+        label: "Sessions & Runs",
+        autoFocus: state.pendingApproval === null,
+        items: runItems,
+        highlighted: state.selectedRunId,
+        onHighlight: (val) => {
+          state.selectedRunId = val;
+        },
+        onValueChange: (val) => {
+          state.selectedRunId = val;
+          state.drilledRunId = val;
+          state.agentsPane = "detail";
+          state.selectedSpanIndex = 0;
+          frame.animate();
+        },
+      },
+      (root) => {
+        Listbox.Content(root, {
+          x: contentRect.x,
+          y: contentRect.y + 1,
+          columns: contentRect.columns,
+          rows: Math.max(1, contentRect.rows - 1),
+        });
+      },
+    );
+  } else {
+    runItems.slice(0, Math.max(1, contentRect.rows - 1)).forEach((item, idx) => {
+      const y = contentRect.y + 1 + idx;
+      const isSelected = item.value === state.selectedRunId;
+      text(
+        frame,
+        contentRect.x,
+        y,
+        item.label,
+        isSelected ? palette.second : palette.muted,
+        contentRect,
+      );
+    });
+  }
 }
 
 function renderTraceTimeline(
   frame: Frame,
   rect: Rect,
-  spans: TraceSpan[],
+  run: RunRecord,
   state: StudioState,
   palette: {
     strong: number;
@@ -1246,44 +1601,33 @@ function renderTraceTimeline(
     panel: number;
   },
 ): void {
-  const ordered = [...spans].sort((a, b) => a.startMs - b.startMs);
-  const minStart = ordered.length > 0 ? Math.min(...ordered.map((s) => s.startMs)) : 0;
-  const nowRel = Math.max(1, Date.now() - state.traceOriginMs);
+  const ordered = [...run.spans].sort((a, b) => a.startMs - b.startMs);
+  const nowRel = Math.max(1, Date.now() - run.startedAtMs);
   const maxEnd =
     ordered.length > 0
-      ? Math.max(...ordered.map((s) => s.endMs ?? nowRel), minStart + 50)
-      : 1000;
-  const totalMs = Math.max(50, maxEnd - minStart);
+      ? Math.max(...ordered.map((s) => s.endMs ?? nowRel), 50)
+      : 50;
+  const totalMs = Math.max(50, maxEnd);
 
   let hx = text(frame, rect.x, rect.y, "trace", palette.muted, rect);
-  if (ordered.length > 0) {
-    text(
-      frame,
-      hx,
-      rect.y,
-      `  ${formatDuration(totalMs)} · ${ordered.length} span${ordered.length === 1 ? "" : "s"}`,
-      palette.faint,
-      rect,
-    );
-  }
+  text(
+    frame,
+    hx,
+    rect.y,
+    `  ${formatDuration(totalMs)} · ${ordered.length} span${ordered.length === 1 ? "" : "s"}`,
+    palette.faint,
+    rect,
+  );
 
   if (ordered.length === 0) {
-    text(
-      frame,
-      rect.x,
-      rect.y + 2,
-      "No spans yet. Send a message to see live turn and tool traces.",
-      palette.faint,
-      rect,
-    );
+    text(frame, rect.x, rect.y + 2, "No spans recorded for this run.", palette.faint, rect);
     return;
   }
 
-  const gutter = Math.min(18, Math.max(12, Math.floor(rect.columns * 0.25)));
+  const gutter = Math.min(20, Math.max(14, Math.floor(rect.columns * 0.26)));
   const trackCols = Math.max(10, rect.columns - gutter);
   const rulerY = rect.y + 1;
 
-  // Time ruler ticks (0 ms, midpoint, end)
   text(frame, rect.x + gutter, rulerY, "0 ms", palette.faint, rect);
   const midLabel = formatDuration(totalMs / 2);
   if (trackCols > 24) {
@@ -1302,7 +1646,7 @@ function renderTraceTimeline(
   }
 
   const maxRows = Math.max(1, rect.rows - 3);
-  const visible = ordered.slice(-maxRows);
+  const visible = ordered.slice(0, maxRows);
   if (state.selectedSpanIndex >= visible.length) {
     state.selectedSpanIndex = Math.max(0, visible.length - 1);
   }
@@ -1323,8 +1667,8 @@ function renderTraceTimeline(
       rect,
     );
 
-    const relStart = Math.max(0, span.startMs - minStart);
-    const relEnd = Math.max(relStart + totalMs * 0.015, (span.endMs ?? nowRel) - minStart);
+    const relStart = Math.max(0, span.startMs);
+    const relEnd = Math.max(relStart + totalMs * 0.015, span.endMs ?? nowRel);
     const startCol = (relStart / totalMs) * trackCols;
     const endCol = Math.min(trackCols, (relEnd / totalMs) * trackCols);
     const color =
@@ -1341,7 +1685,6 @@ function renderTraceTimeline(
     );
   });
 
-  // Selected span detail line at bottom of trace pane
   const chosen = visible[state.selectedSpanIndex];
   if (chosen && rect.rows >= 4) {
     const dur = formatDuration((chosen.endMs ?? nowRel) - chosen.startMs);
@@ -1363,26 +1706,44 @@ function renderLogsPanel(
   },
 ): void {
   text(frame, rect.x, rect.y, "logs", palette.muted, rect);
-  if (logs.length === 0) {
-    text(frame, rect.x, rect.y + 2, "No log entries yet.", palette.faint, rect);
-    return;
-  }
+  const viewRect: Rect = {
+    x: rect.x,
+    y: rect.y + 1,
+    columns: rect.columns,
+    rows: Math.max(1, rect.rows - 1),
+  };
 
-  const maxRows = Math.max(1, rect.rows - 1);
-  const shown = logs.slice(0, maxRows);
-  shown.forEach((entry, idx) => {
-    const y = rect.y + 1 + idx;
-    let x = text(frame, rect.x, y, `${entry.at}  `, palette.faint, rect);
-    const levelStyle =
-      entry.level === "error"
-        ? palette.red
-        : entry.level === "warn"
-          ? frame.styles.style({ fg: AMBER, bg: BG })
-          : palette.muted;
-    x = text(frame, x, y, `${entry.level.padEnd(5)}  `, levelStyle, rect);
-    x = text(frame, x, y, `${entry.event.slice(0, 22).padEnd(22)}  `, palette.second, rect);
-    text(frame, x, y, entry.detail, palette.muted, rect);
-  });
+  ScrollArea.Root(
+    frame,
+    {
+      id: "run-logs",
+      label: "Run Logs",
+      autoFocus: true,
+      total: Math.max(1, logs.length),
+    },
+    (area) =>
+      ScrollArea.Viewport(area, viewRect, (vp) => {
+        if (logs.length === 0) {
+          text(frame, vp.rect.x, vp.rect.y, "No log entries for this run.", palette.faint, vp.rect);
+          return;
+        }
+        const offset = vp.api.offset();
+        const shown = logs.slice(offset, offset + vp.rect.rows);
+        shown.forEach((entry, idx) => {
+          const y = vp.rect.y + idx;
+          let x = text(frame, vp.rect.x, y, `${entry.at}  `, palette.faint, vp.rect);
+          const levelStyle =
+            entry.level === "error"
+              ? palette.red
+              : entry.level === "warn"
+                ? frame.styles.style({ fg: AMBER, bg: BG })
+                : palette.muted;
+          x = text(frame, x, y, `${entry.level.padEnd(5)}  `, levelStyle, vp.rect);
+          x = text(frame, x, y, `${entry.event.slice(0, 22).padEnd(22)}  `, palette.second, vp.rect);
+          text(frame, x, y, entry.detail, palette.muted, vp.rect);
+        });
+      }),
+  );
 }
 
 export function handleStudioKey(
@@ -1400,6 +1761,8 @@ export function handleStudioKey(
   }
   if (matchesShortcut(key, "f2")) {
     state.tab = "agents";
+    state.agentsPane = "agents";
+    state.drilledRunId = null;
     return true;
   }
   if (matchesShortcut(key, "ctrl+r")) {
@@ -1414,14 +1777,54 @@ export function handleStudioKey(
     cb.onTargetAgent(null);
     return true;
   }
-  if (state.tab === "agents" && !state.pendingApproval && key.name === "char") {
-    if (key.text === "[") {
-      state.selectedSpanIndex = Math.max(0, state.selectedSpanIndex - 1);
-      return true;
+
+  if (state.tab === "agents" && !state.pendingApproval) {
+    const agentRuns = runsForAgent(state, state.inspectedAgent);
+
+    if (state.drilledRunId) {
+      if (matchesShortcut(key, "escape") || matchesShortcut(key, "left")) {
+        state.drilledRunId = null;
+        state.agentsPane = "runs";
+        return true;
+      }
+      if (key.name === "char" && key.text === "[") {
+        state.selectedSpanIndex = Math.max(0, state.selectedSpanIndex - 1);
+        return true;
+      }
+      if (key.name === "char" && key.text === "]") {
+        state.selectedSpanIndex = state.selectedSpanIndex + 1;
+        return true;
+      }
+      if (matchesShortcut(key, "up")) {
+        state.selectedSpanIndex = Math.max(0, state.selectedSpanIndex - 1);
+        return true;
+      }
+      if (matchesShortcut(key, "down")) {
+        state.selectedSpanIndex = state.selectedSpanIndex + 1;
+        return true;
+      }
+      return false;
     }
-    if (key.text === "]") {
-      state.selectedSpanIndex = state.selectedSpanIndex + 1;
-      return true;
+
+    if (state.agentsPane === "agents") {
+      if (matchesShortcut(key, "right") && agentRuns.length > 0) {
+        state.agentsPane = "runs";
+        if (!state.selectedRunId && agentRuns[0]) {
+          state.selectedRunId = agentRuns[0].id;
+        }
+        return true;
+      }
+    } else if (state.agentsPane === "runs") {
+      if (matchesShortcut(key, "left") || matchesShortcut(key, "escape")) {
+        state.agentsPane = "agents";
+        return true;
+      }
+      if (matchesShortcut(key, "right") && state.selectedRunId) {
+        state.drilledRunId = state.selectedRunId;
+        state.agentsPane = "detail";
+        state.selectedSpanIndex = 0;
+        return true;
+      }
     }
   }
 

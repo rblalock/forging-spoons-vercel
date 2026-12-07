@@ -1,5 +1,6 @@
 import { connectPhotonCredentials } from "@vercel/connect/eve";
 import { defaultPhotonAuth, photonIMessageChannel } from "eve/channels/photon";
+import { listSpoons } from "../lib/spoons";
 
 /**
  * Photon iMessage channel for Forging Spoons.
@@ -13,6 +14,12 @@ import { defaultPhotonAuth, photonIMessageChannel } from "eve/channels/photon";
  * Optional sender guard: set PHOTON_ALLOWED_SENDERS as a comma-separated list of
  * phone numbers or emails (e.g. "+15551234567,me@icloud.com") so only authorized
  * senders can trigger turns on your deployment.
+ *
+ * Routing on a single iMessage number:
+ * - Explicit: start a text with `@<slug>` (e.g. `@hn-launch-scout what's new?`)
+ *   or `@builder` to target that agent directly.
+ * - Automatic: text naturally and the router picks the matching forged agent
+ *   (or builder for creating new agents) and prefixes replies with `[<slug>]`.
  */
 const connectId = process.env.PHOTON_CONNECT_ID?.trim();
 
@@ -30,6 +37,11 @@ function isAllowedSender(candidates: Array<string | undefined | null>): boolean 
   });
 }
 
+function parseExplicitTarget(text: string): string | null {
+  const match = text.trim().match(/^[@/]([a-z0-9][a-z0-9-]{1,40})\b/i);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
 export default photonIMessageChannel({
   credentials: connectId
     ? connectPhotonCredentials(connectId)
@@ -45,7 +57,7 @@ export default photonIMessageChannel({
       },
   webhookSecret: process.env.IMESSAGE_WEBHOOK_SECRET,
   userName: "Forging Spoons",
-  onMessage(_ctx, message) {
+  async onMessage(_ctx, message) {
     if (message.author.isBot) return null;
     if (
       !isAllowedSender([
@@ -56,11 +68,33 @@ export default photonIMessageChannel({
     ) {
       return null;
     }
+
     const auth = defaultPhotonAuth(message);
+    const { activeSlug, spoons } = await listSpoons();
+    const explicit = parseExplicitTarget(message.text ?? "");
+    const rosterSummary =
+      spoons.length > 0
+        ? spoons
+            .map(
+              (s) =>
+                `- ${s.slug} (${s.status}${s.slug === activeSlug ? ", active" : ""}): ${s.tagline}`,
+            )
+            .join("\n")
+        : "(none forged yet)";
+
+    const routingDirective =
+      explicit === "builder"
+        ? `Explicit target: builder. Stay in builder mode (do not delegate to spoon_runner unless asked) and prefix your reply with "[builder] ".`
+        : explicit && spoons.some((s) => s.slug === explicit)
+          ? `Explicit target: forged agent "${explicit}". Call activate_spoon({ slug: "${explicit}" }), delegate directly to spoon_runner, and prefix your iMessage reply with "[${explicit}] ".`
+          : `Auto-routing enabled. If the text is clearly for one of the forged agents below, call activate_spoon + spoon_runner and prefix your reply with "[<slug>] ". If the user wants to create/edit/manage agents, handle it as builder and prefix with "[builder] ". If two agents could equally apply, ask a 1-line clarifying question.`;
+
     return {
       auth,
       context: [
-        `Inbound Photon iMessage from ${message.author.fullName || message.author.userName}. Keep replies concise for iMessage; approvals can be answered with 👍 (like) or 👎 (dislike) tapbacks.`,
+        `Inbound Photon iMessage from ${message.author.fullName || message.author.userName}. Keep replies tight for iMessage. Approvals can be answered with 👍 (like) or 👎 (dislike) tapbacks.`,
+        `Available forged agents:\n${rosterSummary}`,
+        routingDirective,
       ],
     };
   },

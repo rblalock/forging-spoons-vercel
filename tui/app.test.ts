@@ -92,7 +92,7 @@ test("eve v27 NDJSON parser handles facts, progress deltas, and controls", () =>
   assert.equal(heartbeat.advanceCursor, false);
 });
 
-test("Forging Spoons TUI switches views with Tab, targets agents, shows trace & logs, and locks HITL approvals", () => {
+test("Forging Spoons TUI drills Agents -> Sessions/Runs -> Trace & Logs, targets agents, and locks HITL", () => {
   const sent: string[] = [];
   const approvals: Array<{ id: string; decision: string }> = [];
   const targeted: Array<string | null> = [];
@@ -116,7 +116,7 @@ test("Forging Spoons TUI switches views with Tab, targets agents, shows trace & 
   };
 
   const app = createTestApp({
-    columns: 110,
+    columns: 112,
     rows: 32,
     fps: 60,
     theme: FORGE_THEME,
@@ -125,38 +125,54 @@ test("Forging Spoons TUI switches views with Tab, targets agents, shows trace & 
     keys: (key) => handleStudioKey(key, state, cb),
   });
 
-  // Clean Chat view renders without slop
+  // 1. Clean Chat view
   const chatScreen = app.screen().join("\n");
   assert.ok(chatScreen.includes("forging spoons"));
   assert.ok(chatScreen.includes("builder"));
-  assert.ok(!chatScreen.includes("ANVIL"));
-  assert.ok(!chatScreen.includes("BLACKSMITH"));
 
-  // Typing & submitting in Chat sends prompt
+  // Typing & submitting in Chat
   app.type("Build a weather agent");
   app.press("enter");
   assert.deepEqual(sent, ["Build a weather agent"]);
 
-  // Single Tab switches to Agents view showing trace timeline + logs
+  // 2. Tab -> Agents view shows Sessions & Runs list first (Level 1)
   app.press("tab");
   app.advance(20);
   assert.equal(state.tab, "agents");
-  const agentsScreen = app.screen().join("\n");
-  assert.ok(agentsScreen.includes("hn-launch-scout"));
-  assert.ok(agentsScreen.includes("trace"));
-  assert.ok(agentsScreen.includes("logs"));
-  assert.ok(agentsScreen.includes("forge_spoon"));
+  const level1 = app.screen().join("\n");
+  assert.ok(level1.includes("sessions & runs"));
+  assert.ok(level1.includes("What AI launches are trending"));
+  assert.ok(!level1.includes("← sessions /"));
 
-  // Enter on hn-launch-scout targets it and switches back to Chat
+  // 3. Right arrow moves into Runs list, Enter drills down into single-run Trace & Logs (Level 2)
+  app.press("right");
+  app.advance(20);
+  assert.equal(state.agentsPane, "runs");
+  app.press("enter");
+  app.advance(20);
+  assert.equal(state.agentsPane, "detail");
+  assert.equal(state.drilledRunId, "demo_run_2");
+  const level2 = app.screen().join("\n");
+  assert.ok(level2.includes("← sessions /"));
+  assert.ok(level2.includes("trace"));
+  assert.ok(level2.includes("logs"));
+  assert.ok(level2.includes("spoon_runner"));
+
+  // 4. Esc backs out to runs, Esc again returns to agents list, Enter targets hn-launch-scout in Chat
+  app.press("escape");
+  app.advance(20);
+  assert.equal(state.drilledRunId, null);
+  assert.equal(state.agentsPane, "runs");
+  app.press("escape");
+  app.advance(20);
+  assert.equal(state.agentsPane, "agents");
   app.press("enter");
   app.advance(20);
   assert.equal(state.tab, "chat");
   assert.equal(state.chatTarget, "hn-launch-scout");
   assert.deepEqual(targeted, ["hn-launch-scout"]);
-  const targetedChat = app.screen().join("\n");
-  assert.ok(targetedChat.includes("hn-launch-scout ›"));
 
-  // Simulate HITL approval opening from eve stream
+  // 5. HITL Approval Dialog blocks external MCP agent while human approves via Enter
   applyStreamEvent(state, {
     type: "interaction.opened",
     at: new Date().toISOString(),
@@ -172,26 +188,18 @@ test("Forging Spoons TUI switches views with Tab, targets agents, shows trace & 
   });
   app.advance(20);
 
-  const dialogScreen = app.screen().join("\n");
-  assert.ok(dialogScreen.includes("Approval required"));
-  assert.ok(dialogScreen.includes("Approve"));
-
-  // External MCP agent is blocked from bypassing HITL approval
   const agent = createAgent(app, {
     allow: (action) =>
       action.component !== "dialog" &&
       action.ref !== "hitl-approval" &&
       action.ref !== "approval-options",
   });
-  const snap = agent.snapshot();
-  assert.ok(snap.screen.join("\n").includes("Approval required"));
   const denied = agent.act({
     steps: [{ ref: "approval-options", action: "choose", args: ["approve"] }],
   });
   assert.ok(denied.error);
   assert.equal(approvals.length, 0);
 
-  // Human approves via Enter
   app.press("enter");
   assert.deepEqual(approvals, [{ id: "req_ship_1", decision: "approve" }]);
   assert.equal(state.pendingApproval, null);

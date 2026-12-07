@@ -161,6 +161,7 @@ async function sendPrompt(raw: string): Promise<void> {
     return;
   }
 
+  state.lastPrompt = prompt;
   state.messages.push({
     id: `you_${Date.now()}`,
     role: "you",
