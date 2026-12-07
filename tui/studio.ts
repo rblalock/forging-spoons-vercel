@@ -134,6 +134,7 @@ export const QUICK_PROMPTS = [
 ];
 
 const STATUS_COLORS: Record<string, `#${string}`> = {
+  live: GREEN,
   deployed: BLUE,
   shipped: GREEN,
   verified: AMBER,
@@ -256,11 +257,17 @@ export function applyStreamEvent(
 
     case "call.requested": {
       const callId = String(data.callId ?? `call_${event.line}`);
-      const name = String(data.name ?? data.toolName ?? "tool");
+      const cap = data.capability as Record<string, unknown> | undefined;
+      const name = String(
+        (cap && typeof cap.name === "string" ? cap.name : undefined) ??
+          data.name ??
+          data.toolName ??
+          "tool",
+      );
       state.activityText = `Running ${name}…`;
       state.spans.unshift({
         id: callId,
-        kind: "tool",
+        kind: cap?.kind === "agent" ? "task" : "tool",
         name,
         status: "running",
         startedAt: Date.now(),
@@ -1000,9 +1007,11 @@ function renderSpoonsTab(
   );
   const shipInfo = selected.deployment?.url
     ? `Live: ${selected.deployment.url}`
-    : selected.deployment?.localDir
-      ? `Local: ${selected.deployment.localDir}`
-      : "Not shipped yet — ask Blacksmith to ship_spoon";
+    : selected.status === "live"
+      ? `LIVE dynamically in this deployment — press Ctrl+T to run now`
+      : selected.deployment?.localDir
+        ? `Local: ${selected.deployment.localDir}`
+        : "Not activated yet — approve ship_spoon to go live immediately";
   text(
     frame,
     mx,
@@ -1107,7 +1116,7 @@ function renderTraceTab(
     frame,
     ix,
     infraRect.y + 2,
-    `Runtime: ${state.status?.runtime ?? state.connection} (${state.status?.region ?? "local"})   Route Auth: [vercelOidc(), localDev()]`,
+    `Runtime: ${state.status?.runtime ?? state.connection} (${state.status?.region ?? "local"})   Storage: ${state.status?.storage ?? "local"}   Auth: [vercelOidc(), localDev()]`,
     frame.styles.style({ fg: SECOND, bg: PANEL }),
     iclip,
   );

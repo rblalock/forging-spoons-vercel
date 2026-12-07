@@ -1,6 +1,11 @@
 import { defineChannel, GET, POST } from "eve/channels";
 import { localDev, routeAuth, vercelOidc } from "eve/channels/auth";
-import { getSpoon, listSpoons, setActiveSpoon } from "../lib/spoons";
+import {
+  getSpoon,
+  listSpoons,
+  resolveStorageMode,
+  setActiveSpoon,
+} from "../lib/spoons";
 
 const forgeAuth = [vercelOidc(), localDev()];
 
@@ -31,6 +36,7 @@ export default defineChannel({
         app: "Forging Spoons",
         runtime: process.env.VERCEL ? "vercel" : "local",
         region: process.env.VERCEL_REGION ?? "local",
+        storage: resolveStorageMode(),
         photon: {
           mode: photonMode,
           configured: photonMode !== "unconfigured",

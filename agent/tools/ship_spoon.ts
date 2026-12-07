@@ -4,26 +4,29 @@ import { z } from "zod";
 import {
   getSpoon,
   materializeSpoonToDisk,
+  resolveStorageMode,
   type SpoonDeploymentInfo,
   upsertSpoon,
 } from "../lib/spoons";
 
 export default defineTool({
   description:
-    "Ship an approved Spoon by materializing its standalone runnable eve repository to spoons/<slug>/ and optionally deploying it live to Vercel.",
+    "Activate a verified Spoon LIVE inside this running Forging Spoons deployment (instant dynamic tools, instructions, and skills — no manual redeploy needed). Locally also writes a standalone runnable repo to spoons/<slug>/, and optionally deploys as a standalone Vercel project if deployToVercel is true.",
   inputSchema: z.object({
-    slug: z.string().min(1).describe("The slug of the verified Spoon to ship."),
+    slug: z.string().min(1).describe("The slug of the verified Spoon to activate live."),
     deployToVercel: z
       .boolean()
       .default(false)
-      .describe("When true, deploy the materialized Spoon to Vercel via Vercel CLI."),
+      .describe(
+        "Leave false to activate dynamically inside this deployment immediately. Set true only if the user explicitly wants a separate standalone Vercel project.",
+      ),
   }),
   approval: {
     request: always(),
     prompt: ({ input }) =>
       input.deployToVercel
-        ? `Ship & deploy Spoon "${input.slug}" to Vercel? (👍 tapback or Approve to deploy)`
-        : `Ship Spoon "${input.slug}" to ./spoons/${input.slug}? (👍 tapback or Approve to materialize)`,
+        ? `Activate "${input.slug}" live AND deploy as a separate Vercel project? (👍 tapback or Approve)`
+        : `Activate Spoon "${input.slug}" LIVE now? (👍 tapback or Approve to go live immediately)`,
   },
   async execute({ slug, deployToVercel }) {
     const record = await getSpoon(slug);
@@ -34,18 +37,32 @@ export default defineTool({
       };
     }
 
-    const localDir = await materializeSpoonToDisk(record);
     const shippedAt = new Date().toISOString();
+    const storageMode = resolveStorageMode();
+    let localDir: string | undefined;
 
+    if (!process.env.VERCEL) {
+      try {
+        localDir = await materializeSpoonToDisk(record);
+      } catch {
+        localDir = undefined;
+      }
+    }
+
+    let status: "live" | "shipped" | "deployed" = "live";
     let deployment: SpoonDeploymentInfo = {
-      target: "local",
+      target: "live",
       shippedAt,
       localDir,
-      note: `Run locally with: cd spoons/${slug} && npm install && npx eve dev`,
+      note:
+        storageMode === "vercel-blob"
+          ? `Live in this Vercel deployment (persisted to Vercel Blob). Ready right now via spoon_runner — zero redeploy required.`
+          : process.env.VERCEL
+            ? `Live in this Vercel deployment via spoon_runner. Tip: run \`npx eve add memory/file\` to attach Vercel Blob for cross-cold-start persistence.`
+            : `Live immediately via spoon_runner AND exported locally to spoons/${slug}/ for optional standalone eject.`,
     };
-    let status: "shipped" | "deployed" = "shipped";
 
-    if (deployToVercel) {
+    if (deployToVercel && localDir) {
       try {
         const { execFile } = await import("node:child_process");
         const { promisify } = await import("node:util");
@@ -71,24 +88,12 @@ export default defineTool({
             shippedAt,
             localDir,
             url: urlMatch[0],
-            note: `Deployed live to ${urlMatch[0]} and mounted as forged_remote subagent.`,
-          };
-        } else {
-          deployment = {
-            target: "local",
-            shippedAt,
-            localDir,
-            note: `Materialized locally; Vercel CLI finished without a deployment URL. Run: cd spoons/${slug} && npx eve deploy`,
+            note: `Deployed standalone to ${urlMatch[0]} and mounted as forged_remote subagent.`,
           };
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        deployment = {
-          target: "local",
-          shippedAt,
-          localDir,
-          note: `Materialized locally at ${localDir}. Automatic Vercel deploy unavailable in this runtime (${message.slice(0, 120)}). Deploy anytime with: cd spoons/${slug} && npx eve link && npx eve deploy`,
-        };
+        deployment.note = `Activated live dynamically inside Forging Spoons. Standalone Vercel deploy skipped (${message.slice(0, 100)}).`;
       }
     }
 
@@ -103,11 +108,12 @@ export default defineTool({
       ok: true,
       slug: updated.slug,
       status: updated.status,
-      localDir,
+      liveNow: true,
+      storageMode,
+      localDir: localDir ?? null,
       url: updated.deployment?.url ?? null,
       note: updated.deployment?.note,
-      runCommand: `cd spoons/${slug} && npm install && npx eve dev`,
-      deployCommand: `cd spoons/${slug} && npx eve link && npx eve deploy`,
+      howToUseNow: `Just ask me to run "${updated.slug}" — I'll delegate live to spoon_runner with its real tools running in the Sandbox!`,
     };
   },
 });

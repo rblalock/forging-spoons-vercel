@@ -10,10 +10,25 @@ import { defaultPhotonAuth, photonIMessageChannel } from "eve/channels/photon";
  * 2. Portable credentials: set IMESSAGE_PROJECT_ID, IMESSAGE_PROJECT_SECRET,
  *    and IMESSAGE_WEBHOOK_SECRET in `.env.local` / Vercel env vars.
  *
- * Credentials resolve lazily on first webhook/message, so local `eve dev` and the
- * Forging Spoons TUI start cleanly even before Photon is configured.
+ * Optional sender guard: set PHOTON_ALLOWED_SENDERS as a comma-separated list of
+ * phone numbers or emails (e.g. "+15551234567,me@icloud.com") so only authorized
+ * senders can trigger turns on your deployment.
  */
 const connectId = process.env.PHOTON_CONNECT_ID?.trim();
+
+function isAllowedSender(candidates: Array<string | undefined | null>): boolean {
+  const raw = process.env.PHOTON_ALLOWED_SENDERS?.trim();
+  if (!raw) return true;
+  const allowed = raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  return candidates.some((c) => {
+    const normalized = c?.trim().toLowerCase();
+    return Boolean(normalized && allowed.includes(normalized));
+  });
+}
 
 export default photonIMessageChannel({
   credentials: connectId
@@ -32,6 +47,15 @@ export default photonIMessageChannel({
   userName: "Forging Spoons",
   onMessage(_ctx, message) {
     if (message.author.isBot) return null;
+    if (
+      !isAllowedSender([
+        message.author.userId,
+        message.author.userName,
+        message.author.fullName,
+      ])
+    ) {
+      return null;
+    }
     const auth = defaultPhotonAuth(message);
     return {
       auth,
@@ -42,6 +66,15 @@ export default photonIMessageChannel({
   },
   onTapback(_ctx, tapback) {
     if (!tapback.added) return null;
+    if (
+      !isAllowedSender([
+        tapback.author.userId,
+        tapback.author.userName,
+        tapback.author.fullName,
+      ])
+    ) {
+      return null;
+    }
     const auth = defaultPhotonAuth(tapback);
     if (tapback.tapback === "like") return { auth, answer: "approve" };
     if (tapback.tapback === "dislike") return { auth, answer: "deny" };

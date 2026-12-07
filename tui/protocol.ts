@@ -19,7 +19,7 @@ export interface SpoonVerificationReport {
 }
 
 export interface SpoonDeploymentInfo {
-  target: "local" | "vercel";
+  target: "live" | "local" | "vercel";
   shippedAt: string;
   localDir?: string;
   url?: string;
@@ -30,7 +30,7 @@ export interface SpoonRecord {
   slug: string;
   name: string;
   tagline: string;
-  status: "draft" | "verified" | "shipped" | "deployed";
+  status: "draft" | "verified" | "live" | "shipped" | "deployed";
   createdAt: string;
   updatedAt: string;
   blueprint: {
@@ -55,6 +55,7 @@ export interface ForgeStatus {
   app: string;
   runtime: string;
   region: string;
+  storage?: string;
   photon: {
     mode: string;
     configured: boolean;

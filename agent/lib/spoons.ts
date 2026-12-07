@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { MemoryDocumentBackend } from "eve/memory/file";
 import { z } from "zod";
 
 export const SpoonToolSpecSchema = z.object({
@@ -90,14 +91,14 @@ export interface SpoonVerificationReport {
 }
 
 export interface SpoonDeploymentInfo {
-  target: "local" | "vercel";
+  target: "live" | "local" | "vercel";
   shippedAt: string;
   localDir?: string;
   url?: string;
   note?: string;
 }
 
-export type SpoonStatus = "draft" | "verified" | "shipped" | "deployed";
+export type SpoonStatus = "draft" | "verified" | "live" | "shipped" | "deployed";
 
 export interface SpoonRecord {
   slug: string;
@@ -125,6 +126,36 @@ const DEFAULT_REGISTRY: SpoonRegistryData = {
 };
 
 let memoryRegistry: SpoonRegistryData | null = null;
+let blobBackendPromise: Promise<MemoryDocumentBackend | null> | null = null;
+let lastBlobVersion: string | null = null;
+
+const REGISTRY_BLOB_KEY = "registry-v1";
+
+export function isVercelBlobConfigured(): boolean {
+  return Boolean(
+    process.env.VERCEL &&
+      (process.env.EVE_MEMORY_BLOB_STORE_ID ||
+        process.env.EVE_MEMORY_BLOB_READ_WRITE_TOKEN ||
+        process.env.BLOB_STORE_ID ||
+        process.env.BLOB_READ_WRITE_TOKEN),
+  );
+}
+
+async function getBlobBackend(): Promise<MemoryDocumentBackend | null> {
+  if (!isVercelBlobConfigured()) return null;
+  if (!blobBackendPromise) {
+    blobBackendPromise = import("eve/memory/file/vercel")
+      .then(({ vercelBlob }) => vercelBlob({ prefix: "forging-spoons" }))
+      .catch(() => null);
+  }
+  return blobBackendPromise;
+}
+
+export function resolveStorageMode(): "vercel-blob" | "local-fs" | "ephemeral-tmp" {
+  if (isVercelBlobConfigured()) return "vercel-blob";
+  if (process.env.VERCEL) return "ephemeral-tmp";
+  return "local-fs";
+}
 
 export function resolveForgeRoot(): string {
   if (process.env.FORGING_SPOONS_DIR) {
@@ -149,6 +180,26 @@ function cloneRegistry(data: SpoonRegistryData): SpoonRegistryData {
 }
 
 export async function loadRegistry(): Promise<SpoonRegistryData> {
+  const blob = await getBlobBackend();
+  if (blob) {
+    try {
+      const doc = await blob.read({
+        key: REGISTRY_BLOB_KEY,
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (doc) {
+        lastBlobVersion = doc.version;
+        const parsed = JSON.parse(doc.content) as SpoonRegistryData;
+        if (parsed && parsed.version === 1 && parsed.spoons) {
+          memoryRegistry = parsed;
+          return cloneRegistry(parsed);
+        }
+      }
+    } catch {
+      // Fall through to local/memory cache.
+    }
+  }
+
   const filePath = resolveRegistryPath();
   try {
     const raw = await readFile(filePath, "utf8");
@@ -168,13 +219,74 @@ export async function loadRegistry(): Promise<SpoonRegistryData> {
 
 export async function saveRegistry(data: SpoonRegistryData): Promise<void> {
   memoryRegistry = cloneRegistry(data);
+  const serialized = JSON.stringify(data, null, 2) + "\n";
+
+  const blob = await getBlobBackend();
+  if (blob) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const doc = await blob.write({
+          key: REGISTRY_BLOB_KEY,
+          content: serialized,
+          expectedVersion: lastBlobVersion,
+          signal: AbortSignal.timeout(8_000),
+        });
+        lastBlobVersion = doc.version;
+        break;
+      } catch {
+        try {
+          const latest = await blob.read({
+            key: REGISTRY_BLOB_KEY,
+            signal: AbortSignal.timeout(5_000),
+          });
+          lastBlobVersion = latest?.version ?? null;
+        } catch {
+          break;
+        }
+      }
+    }
+  }
+
   const filePath = resolveRegistryPath();
   try {
     await mkdir(path.dirname(filePath), { recursive: true });
-    await writeFile(filePath, JSON.stringify(data, null, 2) + "\n", "utf8");
+    await writeFile(filePath, serialized, "utf8");
   } catch {
-    // On read-only filesystems, keep the in-memory copy alive.
+    // On read-only filesystems, keep the Blob/in-memory copy alive.
   }
+}
+
+export function buildZodSchemaForTool(tool: SpoonToolSpec): z.ZodObject<Record<string, z.ZodTypeAny>> {
+  const shape: Record<string, z.ZodTypeAny> = {};
+  for (const field of tool.inputFields) {
+    const base =
+      field.type === "number"
+        ? z.number()
+        : field.type === "boolean"
+          ? z.boolean()
+          : z.string();
+    const described = base.describe(field.description);
+    shape[field.name] = field.optional ? described.optional() : described;
+  }
+  return z.object(shape);
+}
+
+export function buildSandboxToolRunnerScript(tool: SpoonToolSpec): string {
+  return [
+    "const input = JSON.parse(process.env.SPOON_TOOL_INPUT || '{}');",
+    "const ctx = { dynamicSpoon: true };",
+    "async function execute(input: Record<string, any>, ctx: Record<string, any>) {",
+    "  void ctx;",
+    tool.implementation
+      .trim()
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n"),
+    "}",
+    "const result = await execute(input, ctx);",
+    'console.log("__SPOON_RESULT__" + JSON.stringify(result));',
+    "",
+  ].join("\n");
 }
 
 export async function listSpoons(): Promise<{

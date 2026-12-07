@@ -1,25 +1,30 @@
 # Forging Spoons
 
-> **An `eve` meta-agent that forges, verifies, ships, and runs brand-new Vercel `eve` agents ("Spoons") — controlled from a native-compiling `tui-sdk` studio (`scriptc`) or over Photon iMessage with 👍 tapback approvals.**
+> **A dynamic Vercel `eve` meta-agent that forges, verifies, activates, schedules, and runs brand-new `eve` agents ("Spoons") on demand — zero manual redeployment required. Driven from a native-compiling `tui-sdk` studio (`scriptc` + MCP) or over Photon iMessage with 👍 tapback approvals.**
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Frblalock%2Fforging-spoons-vercel&project-name=forging-spoons&repository-name=forging-spoons)
 
 Built for the **[eve Builder Challenge](https://eve.dev/challenge)**.
 
 ---
 
-## What It Does
+## How Dynamic Forging Works (Zero Manual Redeploy)
 
-Ask **Forging Spoons** ("The Blacksmith") in plain English — from the native terminal studio OR by texting it over iMessage — to build you an `eve` agent:
+Text **Forging Spoons** over iMessage — or chat in the native terminal studio — and ask for any agent:
 
-1. **Forge (`forge_spoon`)** — Designs and generates a complete, standalone, idiomatic `eve@1.9.0` repository (`agent.ts`, `instructions.md`, typed Zod tools, optional `photon.ts` iMessage channel, schedules, skills, and `evals/smoke.eval.ts`) and syncs it into `eve`'s live **Sandbox**.
-2. **Verify (`verify_spoon`)** — Runs `eve` contract validation plus live Sandbox syntax & integrity checks before anything ships.
-3. **Human-in-the-Loop Ship (`ship_spoon`)** — Pauses durably for your explicit approval:
+1. **Forge (`forge_spoon`)** — Designs a complete `eve@1.9.0` agent blueprint (`instructions.md`, typed TypeScript tools, skills, schedules, evals) and persists it durably (Vercel Blob on Vercel; `.forging-spoons/registry.json` locally).
+2. **Verify (`verify_spoon`)** — Validates the `eve` contract and syntax-checks every generated TypeScript tool inside `eve`'s isolated **Sandbox**.
+3. **Activate Live with HITL Approval (`ship_spoon`)** — Pauses durably for your explicit approval:
    - In the **Forging Spoons TUI**: interactive **Approval Dialog** (`Enter` to approve, `Esc` to deny)
    - On **Photon iMessage**: react with a **👍 tapback** to approve or **👎 tapback** to deny
-   - Materializes a ready-to-run `eve` project into `./spoons/<slug>/` and optionally deploys it straight to Vercel!
-4. **Test-Drive & Delegate Live** — Immediately delegates to your newly forged Spoon via:
-   - **`spoon_runner`** (`agent/subagents/spoon_runner/`): uses `defineDynamic` (`eve/instructions`) to adopt the active Spoon's persona and instructions locally.
-   - **`forged_remote`** (`agent/subagents/forged_remote.ts`): uses `defineDynamic` + `defineRemoteAgent({ auth: vercelOidc() })` to call deployed Spoons on Vercel as first-class remote subagents!
-5. **Native `tui-sdk` Studio + Agent-Native MCP (`tui/agent`)** — Built with Vercel Labs' [`tui-sdk.dev`](https://tui-sdk.dev/docs) and compiled to a standalone native binary via `scriptc`. Exposes `forging-spoons mcp` so other AI agents (`fx`, Claude Code, Codex) can `snapshot` and `act` on the running studio — while `allow: (action) => action.component !== "dialog"` keeps HITL approvals strictly human-only.
+   - Once approved, the Spoon goes **LIVE IMMEDIATELY inside your running Vercel deployment** — no manual `git push` or `eve deploy` needed! (Locally it also exports a standalone `spoons/<slug>/` repo if you ever want to eject it.)
+4. **Run Real Forged Tools & Schedules Immediately** —
+   - **`spoon_runner`** (`agent/subagents/spoon_runner/`): uses `defineDynamic` for **instructions**, **tools** (`tools/spoon_tools.ts` dynamically materializes every forged tool and executes its real TypeScript implementation inside Vercel Sandbox!), and **skills** (`skills/spoon_skills.ts`). Just text *"ask hn-launch-scout what's trending right now"* and it runs live!
+   - **Dynamic Schedules (`agent/schedules/spoons.ts`)**: uses `defineDynamicSchedules` + `vercelScheduleProvider()` so asking *"run this every morning at 8am"* arms a real live Vercel Schedule that wakes up and texts you the result over Photon iMessage!
+   - **`forged_remote`** (`agent/subagents/forged_remote.ts`): if you ever deploy a Spoon as its own standalone Vercel project, dynamically mounts it via `defineRemoteAgent({ auth: vercelOidc() })`.
+5. **Native `tui-sdk` Studio + Agent-Native MCP (`tui/agent`)** — Built with Vercel Labs' [`tui-sdk.dev`](https://tui-sdk.dev/docs) and compiled to a standalone native binary via `scriptc`. Exposes `forging-spoons mcp` so other AI agents (`fx`, Claude Code, Codex) can `snapshot` and `act` on the running studio — while HITL approval dialogs stay locked to human input.
+
+> **Your own account, your own credits:** Forging Spoons ships fail-closed with `[vercelOidc(), localDev()]`. Click **Deploy with Vercel** above (or clone & run `npx eve link && npx eve deploy`) so every user runs Forging Spoons on **their own** Vercel account and AI Gateway credits.
 
 ---
 
