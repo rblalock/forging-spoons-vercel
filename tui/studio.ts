@@ -80,6 +80,7 @@ export interface TraceSpan {
   status: "running" | "completed" | "failed" | "paused" | "rejected";
   startMs: number;
   endMs?: number;
+  inputPreview?: string;
   detail: string;
 }
 
@@ -616,9 +617,10 @@ export function applyStreamEvent(
         name,
         status: "running",
         startMs: Math.max(0, now - run.startedAtMs),
-        detail: summarizeJson(data.input),
+        inputPreview: summarizeJson(data.input, 600),
+        detail: summarizeJson(data.input, 600),
       });
-      addRunLog(run, "info", name, summarizeJson(data.input) || "started");
+      addRunLog(run, "info", name, summarizeJson(data.input, 400) || "started");
       break;
     }
 
@@ -633,14 +635,14 @@ export function applyStreamEvent(
         span.status =
           outcome === "failed" ? "failed" : outcome === "rejected" ? "rejected" : "completed";
         span.endMs = Math.max(span.startMs + 1, now - run.startedAtMs);
-        const detail = outcome === "completed" ? summarizeJson(data.output) || "ok" : outcome;
+        const detail = outcome === "completed" ? summarizeJson(data.output, 1200) || "ok" : outcome;
         span.detail = detail;
         if (state.runningTool === span.name) state.runningTool = null;
         addRunLog(
           run,
           outcome === "failed" ? "error" : outcome === "rejected" ? "warn" : "info",
           `${span.name} (${formatDuration(span.endMs - span.startMs)})`,
-          detail,
+          summarizeJson(data.output, 600) || outcome,
         );
         if (
           span.name === "forge_spoon" ||
@@ -788,11 +790,13 @@ export function applyStreamEvent(
   }
 }
 
-function summarizeJson(value: unknown): string {
+function summarizeJson(value: unknown, maxLen = 400): string {
   if (value === undefined || value === null) return "";
   try {
-    const raw = typeof value === "string" ? value : JSON.stringify(value);
-    return raw.length > 76 ? `${raw.slice(0, 73)}…` : raw;
+    const raw = (typeof value === "string" ? value : JSON.stringify(value))
+      .replace(/\s+/g, " ")
+      .trim();
+    return raw.length > maxLen ? `${raw.slice(0, maxLen - 1)}…` : raw;
   } catch {
     return "";
   }
@@ -1096,7 +1100,9 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
     let fx = text(frame, margin, footerY, "esc / ←", muted);
     fx = text(frame, fx, footerY, " sessions   ", faint);
     fx = text(frame, fx, footerY, "[ ]", muted);
-    fx = text(frame, fx, footerY, " inspect span   ", faint);
+    fx = text(frame, fx, footerY, " span   ", faint);
+    fx = text(frame, fx, footerY, "↑↓ / wheel", muted);
+    fx = text(frame, fx, footerY, " scroll logs   ", faint);
     fx = text(frame, fx, footerY, "tab", muted);
     fx = text(frame, fx, footerY, " chat   ", faint);
     fx = text(frame, fx, footerY, "ctrl+c", muted);
@@ -1475,8 +1481,18 @@ function renderAgentsView(
   }
 
   if (drilledRun) {
-    // Level 2: Drilled into a single run -> tight Trace waterfall + Logs
-    const [crumbRect, traceRect, logsRect] = split(contentRect, "rows", [1, -1, -1], 1);
+    // Level 2: Drilled into a single run -> tight Trace waterfall + wrapped span detail + scrollable Logs
+    const spanCount = Math.max(1, drilledRun.spans.length);
+    const traceDesired = Math.min(
+      Math.max(8, Math.floor(contentRect.rows * 0.55)),
+      2 + Math.min(spanCount, 10) + 5,
+    );
+    const [crumbRect, traceRect, logsRect] = split(
+      contentRect,
+      "rows",
+      [1, traceDesired, -1],
+      1,
+    );
     if (!crumbRect || !traceRect || !logsRect) return;
 
     const dur = formatDuration((drilledRun.endedAtMs ?? Date.now()) - drilledRun.startedAtMs);
@@ -1645,8 +1661,9 @@ function renderTraceTimeline(
     text(frame, rect.x + rect.columns - endLabel.length, rulerY, endLabel, palette.faint, rect);
   }
 
-  const maxRows = Math.max(1, rect.rows - 3);
-  const visible = ordered.slice(0, maxRows);
+  const inspectorRows = rect.rows >= 8 ? 4 : rect.rows >= 6 ? 2 : 1;
+  const maxSpanRows = Math.max(1, rect.rows - 2 - inspectorRows - 1);
+  const visible = ordered.slice(0, maxSpanRows);
   if (state.selectedSpanIndex >= visible.length) {
     state.selectedSpanIndex = Math.max(0, visible.length - 1);
   }
@@ -1685,13 +1702,61 @@ function renderTraceTimeline(
     );
   });
 
+  // Multi-line wrapped inspector right below the spans (no dead gap, no 1-line clipping)
   const chosen = visible[state.selectedSpanIndex];
-  if (chosen && rect.rows >= 4) {
+  const inspectorY = rect.y + 2 + visible.length + 1;
+  const availRows = Math.max(0, rect.y + rect.rows - inspectorY);
+  if (chosen && availRows > 0) {
     const dur = formatDuration((chosen.endMs ?? nowRel) - chosen.startMs);
-    const detailY = rect.y + rect.rows - 1;
-    const summary = `${chosen.name} · ${dur} · ${chosen.status}${chosen.detail ? ` · ${chosen.detail}` : ""}`;
-    text(frame, rect.x, detailY, summary, palette.second, rect);
+    const boxRect: Rect = {
+      x: rect.x,
+      y: inspectorY,
+      columns: rect.columns,
+      rows: availRows,
+    };
+    fill(frame.cells, boxRect, frame.styles.style({ fg: FG, bg: PANEL }));
+    let ix = text(
+      frame,
+      boxRect.x + 1,
+      boxRect.y,
+      chosen.name,
+      frame.styles.style({ fg: "#ffffff", bg: PANEL, bold: true }),
+      boxRect,
+    );
+    text(
+      frame,
+      ix,
+      boxRect.y,
+      ` · ${dur} · ${chosen.status}`,
+      frame.styles.style({ fg: MUTED, bg: PANEL }),
+      boxRect,
+    );
+
+    if (availRows > 1 && chosen.detail) {
+      const wrapped = wrap(chosen.detail, Math.max(12, boxRect.columns - 2));
+      const bodyLines = wrapped.slice(0, availRows - 1);
+      bodyLines.forEach((line, idx) => {
+        const isLastClipped = idx === bodyLines.length - 1 && wrapped.length > bodyLines.length;
+        const shownLine = isLastClipped ? `${line.slice(0, Math.max(0, line.length - 1))}…` : line;
+        text(
+          frame,
+          boxRect.x + 1,
+          boxRect.y + 1 + idx,
+          shownLine,
+          frame.styles.style({ fg: SECOND, bg: PANEL }),
+          boxRect,
+        );
+      });
+    }
   }
+}
+
+interface WrappedLogRow {
+  first: boolean;
+  at: string;
+  level: LogEntry["level"];
+  event: string;
+  text: string;
 }
 
 function renderLogsPanel(
@@ -1705,7 +1770,6 @@ function renderLogsPanel(
     red: number;
   },
 ): void {
-  text(frame, rect.x, rect.y, "logs", palette.muted, rect);
   const viewRect: Rect = {
     x: rect.x,
     y: rect.y + 1,
@@ -1713,34 +1777,75 @@ function renderLogsPanel(
     rows: Math.max(1, rect.rows - 1),
   };
 
+  // Pre-wrap every log entry so long payloads wrap cleanly across continuation lines
+  const eventColW = 24;
+  const prefixW = 10 + 7 + eventColW + 2; // time(8+2) + level(5+2) + event(24+2)
+  const detailW = Math.max(16, viewRect.columns - prefixW - 2);
+  const rows: WrappedLogRow[] = [];
+
+  for (const entry of logs) {
+    const pieces = wrap(entry.detail || "", detailW);
+    const list = pieces.length > 0 ? pieces : [""];
+    list.forEach((piece, idx) => {
+      rows.push({
+        first: idx === 0,
+        at: entry.at,
+        level: entry.level,
+        event: entry.event,
+        text: piece,
+      });
+    });
+  }
+
+  let hx = text(frame, rect.x, rect.y, "logs", palette.muted, rect);
+  if (logs.length > 0) {
+    const scrollNote = rows.length > viewRect.rows ? " · ↑↓ / wheel to scroll" : "";
+    text(
+      frame,
+      hx,
+      rect.y,
+      `  ${logs.length} entr${logs.length === 1 ? "y" : "ies"}${scrollNote}`,
+      palette.faint,
+      rect,
+    );
+  }
+
   ScrollArea.Root(
     frame,
     {
       id: "run-logs",
       label: "Run Logs",
       autoFocus: true,
-      total: Math.max(1, logs.length),
+      total: Math.max(1, rows.length),
     },
     (area) =>
       ScrollArea.Viewport(area, viewRect, (vp) => {
-        if (logs.length === 0) {
+        if (rows.length === 0) {
           text(frame, vp.rect.x, vp.rect.y, "No log entries for this run.", palette.faint, vp.rect);
           return;
         }
         const offset = vp.api.offset();
-        const shown = logs.slice(offset, offset + vp.rect.rows);
-        shown.forEach((entry, idx) => {
+        const shown = rows.slice(offset, offset + vp.rect.rows);
+        shown.forEach((row, idx) => {
           const y = vp.rect.y + idx;
-          let x = text(frame, vp.rect.x, y, `${entry.at}  `, palette.faint, vp.rect);
-          const levelStyle =
-            entry.level === "error"
-              ? palette.red
-              : entry.level === "warn"
-                ? frame.styles.style({ fg: AMBER, bg: BG })
-                : palette.muted;
-          x = text(frame, x, y, `${entry.level.padEnd(5)}  `, levelStyle, vp.rect);
-          x = text(frame, x, y, `${entry.event.slice(0, 22).padEnd(22)}  `, palette.second, vp.rect);
-          text(frame, x, y, entry.detail, palette.muted, vp.rect);
+          if (row.first) {
+            let x = text(frame, vp.rect.x, y, `${row.at}  `, palette.faint, vp.rect);
+            const levelStyle =
+              row.level === "error"
+                ? palette.red
+                : row.level === "warn"
+                  ? frame.styles.style({ fg: AMBER, bg: BG })
+                  : palette.muted;
+            x = text(frame, x, y, `${row.level.padEnd(5)}  `, levelStyle, vp.rect);
+            const evLabel =
+              row.event.length > eventColW
+                ? `${row.event.slice(0, eventColW - 1)}…`
+                : row.event.padEnd(eventColW);
+            x = text(frame, x, y, `${evLabel}  `, palette.second, vp.rect);
+            text(frame, x, y, row.text, palette.muted, vp.rect);
+          } else {
+            text(frame, vp.rect.x + prefixW, y, row.text, palette.muted, vp.rect);
+          }
         });
       }),
   );
