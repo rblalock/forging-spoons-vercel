@@ -7,5 +7,7 @@ node_modules
 .output
 .nitro
 dist
+.forging-spoons
+spoons
 .DS_Store
 *.tsbuildinfo
