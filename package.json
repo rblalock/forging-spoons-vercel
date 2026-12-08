@@ -20,7 +20,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@vercel/connect": "2.9.2",
+    "@vercel/connect": "^2.9.9",
     "@vercel/oidc": "^5.0.2",
     "ai": "^7.0.172",
     "eve": "^1.9.0",
