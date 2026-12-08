@@ -42,8 +42,14 @@ export interface SpoonRecord {
     instructions: string;
     includePhoton: boolean;
     tools: Array<{ name: string; description: string; requiresApproval?: boolean }>;
+    connections?: Array<{
+      name: string;
+      kind: string;
+      description: string;
+      authMode?: string;
+    }>;
     skills: Array<{ name: string; description: string }>;
-    schedules: Array<{ name: string; cron: string; prompt: string }>;
+    schedules: Array<{ name: string; cron: string; timezone?: string; prompt: string }>;
   };
   files: SpoonFile[];
   verification?: SpoonVerificationReport;
@@ -80,6 +86,41 @@ export interface StreamEvent {
   line: number;
   scope?: Record<string, unknown>;
   data: Record<string, unknown>;
+}
+
+export interface RemoteRunSpan {
+  id: string;
+  name: string;
+  kind: "turn" | "tool" | "subagent" | "approval" | "signin";
+  startMs: number;
+  endMs?: number;
+  status: "running" | "completed" | "failed" | "rejected" | "paused";
+  detail?: string;
+  fullInput?: string;
+  fullOutput?: string;
+}
+
+export interface RemoteRunLog {
+  at: string;
+  level: "info" | "warn" | "error";
+  event: string;
+  text: string;
+}
+
+export interface RemoteRunRecord {
+  id: string;
+  sessionId: string;
+  agent: string;
+  channel: string;
+  prompt: string;
+  startedAtMs: number;
+  startedAtClock: string;
+  endedAtMs?: number;
+  status: "running" | "completed" | "failed" | "paused";
+  tokensIn: number;
+  tokensOut: number;
+  spans: RemoteRunSpan[];
+  logs: RemoteRunLog[];
 }
 
 export interface ForgeClientConfig {
@@ -145,6 +186,26 @@ export class ForgeHttpClient {
     );
     if (!res.ok) throw new Error(`Activate HTTP ${res.status}`);
     return (await res.json()) as { ok: boolean; activeSlug: string };
+  }
+
+  async deleteSpoon(slug: string): Promise<{ ok: boolean; deletedSlug: string }> {
+    const res = await fetch(
+      `${this.baseUrl}/eve/v1/forge/spoons/${encodeURIComponent(slug)}`,
+      {
+        method: "DELETE",
+        headers: this.buildHeaders(),
+      },
+    );
+    if (!res.ok) throw new Error(`Delete HTTP ${res.status}`);
+    return (await res.json()) as { ok: boolean; deletedSlug: string };
+  }
+
+  async listRuns(limit = 40): Promise<{ runs: RemoteRunRecord[] }> {
+    const res = await fetch(`${this.baseUrl}/eve/v1/forge/runs?limit=${limit}`, {
+      headers: this.buildHeaders(),
+    });
+    if (!res.ok) throw new Error(`Runs HTTP ${res.status}`);
+    return (await res.json()) as { runs: RemoteRunRecord[] };
   }
 
   async createSession(message?: string): Promise<{ sessionId: string; deliveryId?: string }> {

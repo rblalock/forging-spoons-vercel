@@ -1,6 +1,8 @@
-import { defineChannel, GET, POST } from "eve/channels";
+import { defineChannel, DELETE, GET, POST } from "eve/channels";
 import { localDev, routeAuth, vercelOidc } from "eve/channels/auth";
+import { listPersistedRuns } from "../lib/runs";
 import {
+  deleteSpoon,
   getSpoon,
   listSpoons,
   resolveStorageMode,
@@ -84,6 +86,29 @@ export default defineChannel({
         return Response.json({ ok: false, error: `Spoon "${params.slug}" not found.` }, { status: 404 });
       }
       return Response.json({ ok: true, activeSlug: spoon.slug, spoon });
+    }),
+
+    DELETE("/eve/v1/forge/spoons/:slug", async (request, { params }) => {
+      const denied = await authorize(request);
+      if (denied) return denied;
+
+      const deleted = await deleteSpoon(params.slug);
+      if (!deleted) {
+        return Response.json({ ok: false, error: `Spoon "${params.slug}" not found.` }, { status: 404 });
+      }
+      return Response.json({ ok: true, deletedSlug: deleted.slug, deletedName: deleted.name });
+    }),
+
+    GET("/eve/v1/forge/runs", async (request) => {
+      const denied = await authorize(request);
+      if (denied) return denied;
+
+      const url = new URL(request.url);
+      const agent = url.searchParams.get("agent") ?? undefined;
+      const limitRaw = Number(url.searchParams.get("limit") ?? "40");
+      const limit = Number.isFinite(limitRaw) ? limitRaw : 40;
+      const runs = await listPersistedRuns({ agent, limit });
+      return Response.json({ ok: true, runs });
     }),
   ],
 });

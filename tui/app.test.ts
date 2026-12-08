@@ -9,6 +9,7 @@ import {
   createStudioState,
   FORGE_THEME,
   handleStudioKey,
+  mergeRemoteRuns,
   renderStudio,
 } from "./studio.ts";
 
@@ -251,4 +252,89 @@ test("Forging Spoons TUI drills Agents -> Sessions/Runs -> Trace & Logs, targets
   app.press("enter");
   assert.deepEqual(approvals, [{ id: "req_ship_1", decision: "approve" }]);
   assert.equal(state.pendingApproval, null);
+
+  // 6. Cross-channel iMessage run merge & OAuth sign-in dialog
+  mergeRemoteRuns(state, [
+    {
+      id: "imsg_run_99",
+      sessionId: "sess_imsg_99",
+      agent: "hn-launch-scout",
+      channel: "iMessage",
+      prompt: "Check top AI launches from phone",
+      startedAtMs: Date.now() + 1000,
+      startedAtClock: "19:55:00",
+      endedAtMs: Date.now() + 2400,
+      status: "completed",
+      tokensIn: 120,
+      tokensOut: 80,
+      spans: [
+        {
+          id: "turn_imsg_99",
+          name: "hn-launch-scout.turn",
+          kind: "turn",
+          startMs: 0,
+          endMs: 1400,
+          status: "completed",
+          detail: "iMessage · Check top AI launches from phone",
+        },
+      ],
+      logs: [{ at: "19:55:01", level: "info", event: "turn.settled", text: "completed" }],
+    },
+  ]);
+  assert.ok(state.runs.some((r) => r.id === "imsg_run_99" && r.channel === "iMessage"));
+
+  applyStreamEvent(state, {
+    type: "interaction.opened",
+    at: new Date().toISOString(),
+    line: 5,
+    data: {
+      interactionId: "signin_linear_1",
+      request: {
+        kind: "sign-in",
+        signIn: {
+          displayName: "Linear",
+          url: "https://connect.vercel.com/oauth/linear-demo",
+          userCode: "ABCD-1234",
+        },
+      },
+    },
+  });
+  app.advance(20);
+  const signInScreen = app.screen().join("\n");
+  assert.ok(signInScreen.includes("Sign-in required"));
+  assert.ok(signInScreen.includes("https://connect.vercel.com/oauth/linear-demo"));
+  assert.ok(signInScreen.includes("ABCD-1234"));
+  applyStreamEvent(state, {
+    type: "interaction.settled",
+    at: new Date().toISOString(),
+    line: 6,
+    data: { interactionId: "signin_linear_1", outcome: "accepted" },
+  });
+  app.advance(20);
+  assert.equal(state.pendingApproval, null);
+});
+
+test("Spoon blueprint renders dynamic Vercel Connect MCP connection files", () => {
+  const blueprint = SpoonBlueprintSchema.parse({
+    slug: "linear-triage",
+    name: "Linear Triage",
+    tagline: "Triages incoming Linear issues and drafts crisp summaries.",
+    instructions: "Use the linear connection tools to inspect and summarize issues.",
+    connections: [
+      {
+        name: "linear",
+        kind: "mcp",
+        description: "Linear workspace MCP server",
+        url: "https://mcp.linear.app/mcp",
+        authMode: "vercel-connect-user",
+        connectorUid: "linear/linear-triage",
+        approval: "once",
+      },
+    ],
+  });
+  const files = renderSpoonProject(blueprint);
+  const connFile = files.find((f) => f.path === "agent/connections/linear.ts");
+  assert.ok(connFile);
+  assert.ok(connFile.content.includes('connect("linear/linear-triage")'));
+  assert.ok(connFile.content.includes("defineMcpClientConnection"));
 });

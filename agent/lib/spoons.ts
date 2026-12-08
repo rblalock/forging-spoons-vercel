@@ -41,7 +41,38 @@ export const SpoonScheduleSpecSchema = z.object({
     .string()
     .regex(/^[a-z][a-z0-9_]*$/, "Use snake_case schedule names like daily_digest."),
   cron: z.string().min(5),
+  timezone: z.string().optional(),
   prompt: z.string().min(5),
+});
+
+export const SpoonConnectionSpecSchema = z.object({
+  name: z
+    .string()
+    .regex(/^[a-z][a-z0-9_-]{1,32}$/, "Use lowercase connection names like linear, github, or docs."),
+  kind: z.enum(["mcp", "openapi"]),
+  description: z.string().min(5),
+  url: z
+    .string()
+    .url()
+    .describe("MCP server endpoint URL (for kind='mcp') or OpenAPI spec URL (for kind='openapi')."),
+  baseUrl: z
+    .string()
+    .url()
+    .optional()
+    .describe("Optional OpenAPI base URL override when kind='openapi'."),
+  authMode: z
+    .enum(["none", "vercel-connect-user", "vercel-connect-app", "env-bearer"])
+    .default("none"),
+  connectorUid: z
+    .string()
+    .optional()
+    .describe("Vercel Connect UID such as 'linear/my-agent' or 'api-key/todoist'."),
+  envVar: z
+    .string()
+    .regex(/^[A-Z][A-Z0-9_]*$/)
+    .optional()
+    .describe("Environment variable name holding a Bearer token (only for authMode='env-bearer')."),
+  approval: z.enum(["never", "once", "always"]).default("once"),
 });
 
 export const SpoonEvalSpecSchema = z.object({
@@ -62,6 +93,7 @@ export const SpoonBlueprintSchema = z.object({
   instructions: z.string().min(20),
   includePhoton: z.boolean().default(false),
   tools: z.array(SpoonToolSpecSchema).default([]),
+  connections: z.array(SpoonConnectionSpecSchema).default([]),
   skills: z.array(SpoonSkillSpecSchema).default([]),
   schedules: z.array(SpoonScheduleSpecSchema).default([]),
   evals: z.array(SpoonEvalSpecSchema).default([]),
@@ -69,6 +101,7 @@ export const SpoonBlueprintSchema = z.object({
 
 export type SpoonBlueprint = z.infer<typeof SpoonBlueprintSchema>;
 export type SpoonToolSpec = z.infer<typeof SpoonToolSpecSchema>;
+export type SpoonConnectionSpec = z.infer<typeof SpoonConnectionSpecSchema>;
 
 export interface SpoonFile {
   path: string;
@@ -354,6 +387,21 @@ export async function upsertSpoon(record: SpoonRecord): Promise<SpoonRecord> {
   return record;
 }
 
+export async function deleteSpoon(slug: string): Promise<SpoonRecord | null> {
+  const registry = await loadRegistry();
+  const existing = registry.spoons[slug];
+  if (!existing) return null;
+  delete registry.spoons[slug];
+  if (registry.activeSlug === slug) {
+    const remaining = Object.values(registry.spoons).sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt),
+    );
+    registry.activeSlug = remaining[0]?.slug ?? null;
+  }
+  await saveRegistry(registry);
+  return existing;
+}
+
 function zodFieldLine(field: SpoonToolSpec["inputFields"][number]): string {
   const base =
     field.type === "number"
@@ -415,7 +463,46 @@ function renderScheduleFile(
     "",
     "export default defineSchedule({",
     `  cron: ${JSON.stringify(schedule.cron)},`,
-    `  prompt: ${JSON.stringify(schedule.prompt)},`,
+    ...(schedule.timezone ? [`  timezone: ${JSON.stringify(schedule.timezone)},`] : []),
+    `  content: ${JSON.stringify(schedule.prompt)},`,
+    "});",
+    "",
+  ].join("\n");
+}
+
+function renderConnectionFile(conn: SpoonConnectionSpec): string {
+  const usesConnect =
+    conn.authMode === "vercel-connect-user" || conn.authMode === "vercel-connect-app";
+  const fnName =
+    conn.kind === "mcp" ? "defineMcpClientConnection" : "defineOpenAPIConnection";
+  const imports = [
+    ...(usesConnect ? [`import { connect } from "@vercel/connect/eve";`] : []),
+    `import { ${fnName} } from "eve/connections";`,
+    ...(conn.approval !== "never" ? [`import { ${conn.approval} } from "eve/tools/approval";`] : []),
+  ];
+
+  const authLine =
+    conn.authMode === "vercel-connect-user" && conn.connectorUid
+      ? `  auth: connect(${JSON.stringify(conn.connectorUid)}),`
+      : conn.authMode === "vercel-connect-app" && conn.connectorUid
+        ? `  auth: connect({ connector: ${JSON.stringify(conn.connectorUid)}, principalType: "app" }),`
+        : conn.authMode === "env-bearer" && conn.envVar
+          ? `  auth: { principalType: "app", getToken: async () => ({ token: process.env[${JSON.stringify(conn.envVar)}] ?? "" }) },`
+          : null;
+
+  return [
+    ...imports,
+    "",
+    `export default ${fnName}({`,
+    conn.kind === "mcp"
+      ? `  url: ${JSON.stringify(conn.url)},`
+      : `  spec: ${JSON.stringify(conn.url)},`,
+    ...(conn.kind === "openapi" && conn.baseUrl
+      ? [`  baseUrl: ${JSON.stringify(conn.baseUrl)},`]
+      : []),
+    `  description: ${JSON.stringify(conn.description)},`,
+    ...(authLine ? [authLine] : []),
+    ...(conn.approval !== "never" ? [`  approval: ${conn.approval}(),`] : []),
     "});",
     "",
   ].join("\n");
@@ -598,6 +685,13 @@ export function renderSpoonProject(blueprint: SpoonBlueprint): SpoonFile[] {
     files.push({
       path: `agent/tools/${tool.name}.ts`,
       content: renderToolFile(tool),
+    });
+  }
+
+  for (const conn of blueprint.connections ?? []) {
+    files.push({
+      path: `agent/connections/${conn.name}.ts`,
+      content: renderConnectionFile(conn),
     });
   }
 

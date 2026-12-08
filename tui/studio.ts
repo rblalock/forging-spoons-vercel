@@ -21,7 +21,7 @@ import {
   type Theme,
   wrap,
 } from "tui";
-import type { ForgeStatus, SpoonRecord, StreamEvent } from "./protocol.ts";
+import type { ForgeStatus, RemoteRunRecord, SpoonRecord, StreamEvent } from "./protocol.ts";
 
 // Monochrome Vercel palette — leaves normal text bg unset so the user's native
 // terminal background (dark, light, or translucent) renders uniformly with no black boxes.
@@ -100,6 +100,7 @@ export interface RunRecord {
   id: string;
   sessionId: string;
   agent: string;
+  channel?: string;
   prompt: string;
   startedAtClock: string;
   startedAtMs: number;
@@ -115,6 +116,9 @@ export interface PendingInteraction {
   prompt: string;
   toolName?: string;
   toolInput?: string;
+  signInName?: string;
+  signInUrl?: string;
+  signInCode?: string;
 }
 
 export interface AgentConversation {
@@ -160,6 +164,8 @@ export interface StudioState {
   pendingApproval: PendingInteraction | null;
   pendingApprovalAgent: string | null;
   approvalChoice: "approve" | "deny";
+  pendingDeleteSlug: string | null;
+  deleteChoice: "delete" | "cancel";
   toast: string;
   toastAt: number;
   tokensIn: number;
@@ -205,6 +211,7 @@ export interface StudioCallbacks {
   onSend: (prompt: string) => void;
   onApprove: (interactionId: string, decision: "approve" | "deny") => void;
   onTargetAgent: (slug: string | null) => void;
+  onDeleteSpoon?: (slug: string) => void;
   onRefresh: () => void;
   onNewSession: () => void;
   onQuit: () => void;
@@ -492,6 +499,8 @@ export function createStudioState(options: {
     pendingApproval: null,
     pendingApprovalAgent: null,
     approvalChoice: "approve",
+    pendingDeleteSlug: null,
+    deleteChoice: "cancel",
     toast: "",
     toastAt: 0,
     tokensIn: 0,
@@ -504,6 +513,85 @@ export function createStudioState(options: {
 export function setToast(state: StudioState, message: string): void {
   state.toast = message;
   state.toastAt = Date.now();
+}
+
+export function mergeRemoteRuns(state: StudioState, remoteRuns: RemoteRunRecord[]): void {
+  if (remoteRuns.length === 0) return;
+  const activeLocalIds = new Set<string>();
+  for (const key of Object.keys(state.conversations)) {
+    const activeId = state.conversations[key]?.activeRunId;
+    if (activeId) activeLocalIds.add(activeId);
+  }
+
+  for (const remote of remoteRuns) {
+    const mappedSpans: TraceSpan[] = [];
+    for (const s of remote.spans) {
+      const spanKind: TraceSpan["kind"] =
+        s.kind === "subagent" ? "agent" : s.kind === "signin" ? "approval" : s.kind;
+      mappedSpans.push({
+        id: s.id,
+        runId: remote.id,
+        agent: remote.agent || "builder",
+        kind: spanKind,
+        name: s.name,
+        status: s.status,
+        startMs: s.startMs,
+        endMs: s.endMs,
+        detail: s.detail ?? s.status,
+        fullInput: s.fullInput,
+        fullOutput: s.fullOutput,
+      });
+    }
+    const mappedLogs: LogEntry[] = [];
+    for (let idx = 0; idx < remote.logs.length; idx++) {
+      const l = remote.logs[idx]!;
+      mappedLogs.push({
+        id: `remote_${remote.id}_${idx}`,
+        runId: remote.id,
+        at: l.at,
+        agent: remote.agent || "builder",
+        level: l.level,
+        event: l.event,
+        detail: l.text,
+      });
+    }
+    const mapped: RunRecord = {
+      id: remote.id,
+      sessionId: remote.sessionId,
+      agent: remote.agent || "builder",
+      channel: remote.channel,
+      prompt: remote.prompt,
+      startedAtClock: remote.startedAtClock,
+      startedAtMs: remote.startedAtMs,
+      endedAtMs: remote.endedAtMs,
+      status: remote.status,
+      spans: mappedSpans,
+      logs: mappedLogs,
+    };
+
+    const existingIdx = state.runs.findIndex(
+      (r) =>
+        r.id === mapped.id ||
+        (r.sessionId === mapped.sessionId &&
+          Math.abs(r.startedAtMs - mapped.startedAtMs) < 5_000 &&
+          r.agent === mapped.agent),
+    );
+    if (existingIdx >= 0) {
+      const existing = state.runs[existingIdx]!;
+      if (activeLocalIds.has(existing.id)) {
+        // Keep the live streaming local run intact while still streaming.
+        continue;
+      }
+      state.runs[existingIdx] = mapped;
+    } else {
+      state.runs.push(mapped);
+    }
+  }
+
+  state.runs.sort((a, b) => b.startedAtMs - a.startedAtMs);
+  if (state.runs.length > 60) {
+    state.runs.length = 60;
+  }
 }
 
 function getOrCreateCurrentRun(
@@ -684,9 +772,11 @@ export function applyStreamEvent(
         if (
           span.name === "forge_spoon" ||
           span.name === "update_spoon" ||
+          span.name === "delete_spoon" ||
           span.name === "verify_spoon" ||
           span.name === "ship_spoon" ||
-          span.name === "activate_spoon"
+          span.name === "activate_spoon" ||
+          span.name === "call_spoon"
         ) {
           onRefreshNeeded?.();
         }
@@ -699,8 +789,33 @@ export function applyStreamEvent(
       const interactionId = String(data.interactionId ?? "");
       const req = (data.request as Record<string, unknown>) ?? {};
       const kind = String(req.kind ?? "approval");
+      const signIn = (req.signIn as Record<string, unknown>) ?? undefined;
+      const signInUrl =
+        signIn && typeof signIn.url === "string"
+          ? signIn.url
+          : typeof req.url === "string"
+            ? req.url
+            : undefined;
+      const signInCode =
+        signIn && typeof signIn.userCode === "string"
+          ? signIn.userCode
+          : typeof req.userCode === "string"
+            ? req.userCode
+            : undefined;
+      const signInName =
+        signIn && typeof signIn.displayName === "string"
+          ? signIn.displayName
+          : signIn && typeof signIn.name === "string"
+            ? signIn.name
+            : typeof req.toolName === "string"
+              ? req.toolName
+              : undefined;
       const prompt = String(
-        req.prompt ?? req.question ?? `Approve ${String(req.toolName ?? "action")}?`,
+        req.prompt ??
+          req.question ??
+          (kind === "sign-in"
+            ? `Sign in to ${signInName ?? "connected service"} to continue.`
+            : `Approve ${String(req.toolName ?? "action")}?`),
       );
       state.pendingApproval = {
         interactionId,
@@ -708,6 +823,9 @@ export function applyStreamEvent(
         prompt,
         toolName: typeof req.toolName === "string" ? req.toolName : undefined,
         toolInput: req.toolInput !== undefined ? summarizeJson(req.toolInput) : undefined,
+        signInName,
+        signInUrl,
+        signInCode,
       };
       state.pendingApprovalAgent = agent;
       state.approvalChoice = "approve";
@@ -717,12 +835,12 @@ export function applyStreamEvent(
         runId: run.id,
         agent: run.agent,
         kind: "approval",
-        name: String(req.toolName ?? "approval"),
+        name: kind === "sign-in" ? `sign-in:${signInName ?? "oauth"}` : String(req.toolName ?? "approval"),
         status: "paused",
         startMs: Math.max(0, now - run.startedAtMs),
-        detail: prompt,
+        detail: signInUrl ? `${prompt} (${signInUrl})` : prompt,
       });
-      addRunLog(run, "warn", "approval.opened", prompt);
+      addRunLog(run, "warn", kind === "sign-in" ? "signin.opened" : "approval.opened", prompt);
       break;
     }
 
@@ -1179,6 +1297,10 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
     fx = text(frame, fx, footerY, " chat with agent   ", faint);
     fx = text(frame, fx, footerY, "→", muted);
     fx = text(frame, fx, footerY, " sessions   ", faint);
+    if (state.inspectedAgent !== "builder" && cb.onDeleteSpoon) {
+      fx = text(frame, fx, footerY, "d", muted);
+      fx = text(frame, fx, footerY, " delete   ", faint);
+    }
     fx = text(frame, fx, footerY, "tab", muted);
     fx = text(frame, fx, footerY, " chat   ", faint);
     fx = text(frame, fx, footerY, "ctrl+c", muted);
@@ -1276,24 +1398,28 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
     },
   );
 
-  // HITL Approval Dialog
+  // HITL Approval & Sign-In Dialog
+  const isSignIn = approval !== null && approval.kind === "sign-in";
   Dialog.Root(
     frame,
     {
       id: "hitl-approval",
       open: approval !== null,
-      title: " Approval required ",
+      title: isSignIn ? " Sign-in required " : " Approval required ",
       onOpenChange: (open) => {
         if (!open && state.pendingApproval) {
           const id = state.pendingApproval.interactionId;
           state.pendingApproval = null;
-          cb.onApprove(id, "deny");
+          if (!isSignIn) {
+            cb.onApprove(id, "deny");
+          }
         }
       },
     },
     (root) => {
-      const boxW = Math.min(60, Math.max(36, columns - 6));
-      Dialog.Content(root, center(frame.rect, boxW, 11), (content) => {
+      const boxW = Math.min(72, Math.max(40, columns - 6));
+      const boxH = isSignIn ? 12 : 11;
+      Dialog.Content(root, center(frame.rect, boxW, boxH), (content) => {
         if (!approval) return;
         const inner: Rect = {
           x: content.rect.x + 1,
@@ -1301,6 +1427,35 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
           columns: Math.max(10, content.rect.columns - 2),
           rows: content.rect.rows,
         };
+        if (isSignIn) {
+          text(
+            frame,
+            inner.x,
+            inner.y,
+            approval.signInName ?? "Connected service",
+            strong,
+            inner,
+          );
+          text(frame, inner.x, inner.y + 1, approval.prompt, base, inner);
+          if (approval.signInUrl) {
+            const urlLines = wrap(approval.signInUrl, inner.columns);
+            urlLines.slice(0, 3).forEach((line, idx) => {
+              text(frame, inner.x, inner.y + 3 + idx, line, accent, inner);
+            });
+          }
+          if (approval.signInCode) {
+            text(frame, inner.x, inner.y + 6, `Code: ${approval.signInCode}`, strong, inner);
+          }
+          text(
+            frame,
+            inner.x,
+            inner.y + inner.rows - 1,
+            "Open the URL in your browser to authorize — turn resumes automatically · esc dismiss",
+            faint,
+            inner,
+          );
+          return;
+        }
         if (approval.toolName) {
           text(frame, inner.x, inner.y, approval.toolName, strong, inner);
         }
@@ -1344,6 +1499,65 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
           faint,
           inner,
         );
+      });
+    },
+  );
+
+  // Delete forged agent confirmation Dialog
+  const deleteSlug = state.pendingDeleteSlug;
+  Dialog.Root(
+    frame,
+    {
+      id: "delete-agent-confirm",
+      open: deleteSlug !== null && approval === null,
+      title: " Delete forged agent ",
+      onOpenChange: (open) => {
+        if (!open) state.pendingDeleteSlug = null;
+      },
+    },
+    (root) => {
+      const boxW = Math.min(56, Math.max(36, columns - 6));
+      Dialog.Content(root, center(frame.rect, boxW, 9), (content) => {
+        if (!deleteSlug) return;
+        const inner: Rect = {
+          x: content.rect.x + 1,
+          y: content.rect.y,
+          columns: Math.max(10, content.rect.columns - 2),
+          rows: content.rect.rows,
+        };
+        text(frame, inner.x, inner.y, `Delete "${deleteSlug}" permanently?`, strong, inner);
+        text(frame, inner.x, inner.y + 1, "Removes the agent from live registry / Blob.", muted, inner);
+        Listbox.Root(
+          frame,
+          {
+            id: "delete-agent-options",
+            label: "Confirm Delete",
+            autoFocus: true,
+            items: [
+              { value: "cancel", label: "Cancel" },
+              { value: "delete", label: `Delete ${deleteSlug}` },
+            ],
+            highlighted: state.deleteChoice,
+            onHighlight: (val) => {
+              if (val === "cancel" || val === "delete") state.deleteChoice = val;
+            },
+            onValueChange: (val) => {
+              const slug = state.pendingDeleteSlug;
+              state.pendingDeleteSlug = null;
+              if (val === "delete" && slug) {
+                cb.onDeleteSpoon?.(slug);
+              }
+            },
+          },
+          (menu) =>
+            Listbox.Content(menu, {
+              x: inner.x,
+              y: inner.y + 3,
+              columns: inner.columns,
+              rows: 2,
+            }),
+        );
+        text(frame, inner.x, inner.y + 6, "enter confirms · esc cancels", faint, inner);
       });
     },
   );
@@ -1591,6 +1805,8 @@ function renderAgentsView(
     text(frame, sx, summaryRect.y, `● ${statusText}`, statusStyle, summaryRect);
     text(frame, summaryRect.x, summaryRect.y + 1, spoon.tagline, palette.second, summaryRect);
     const toolsText = spoon.blueprint.tools.map((t) => t.name).join(", ") || "none";
+    const conns = spoon.blueprint.connections ?? [];
+    const connText = conns.length > 0 ? ` · connections: ${conns.map((c) => c.name).join(", ")}` : "";
     const schedText =
       spoon.blueprint.schedules.length > 0
         ? ` · schedule ${spoon.blueprint.schedules[0]!.cron}`
@@ -1599,7 +1815,7 @@ function renderAgentsView(
       frame,
       summaryRect.x,
       summaryRect.y + 2,
-      `${spoon.blueprint.model} · tools: ${toolsText}${schedText}`,
+      `${spoon.blueprint.model} · tools: ${toolsText}${connText}${schedText}`,
       palette.muted,
       summaryRect,
     );
@@ -1689,11 +1905,12 @@ function renderAgentsView(
     return;
   }
 
-  const promptWidth = Math.max(16, contentRect.columns - 42);
+  const promptWidth = Math.max(16, contentRect.columns - 44);
   const runItems = agentRuns.map((run) => {
     const dur = formatDuration((run.endedAtMs ?? Date.now()) - run.startedAtMs).padStart(7);
     const dot =
       run.status === "failed" ? "✕" : run.status === "running" ? "◌" : run.status === "paused" ? "⏸" : "●";
+    const sourceTag = (run.channel ? run.channel : shortSession(run.sessionId)).slice(0, 8).padEnd(8);
     const promptPreview =
       run.prompt.length > promptWidth
         ? `${run.prompt.slice(0, promptWidth - 1)}…`
@@ -1701,7 +1918,7 @@ function renderAgentsView(
     const spanCount = `${run.spans.length}sp`.padStart(4);
     return {
       value: run.id,
-      label: `${dot} ${run.startedAtClock}  ${shortSession(run.sessionId).padEnd(8)}  ${promptPreview}  ${dur}  ${spanCount}`,
+      label: `${dot} ${run.startedAtClock}  ${sourceTag}  ${promptPreview}  ${dur}  ${spanCount}`,
     };
   });
 
@@ -2094,6 +2311,25 @@ export function handleStudioKey(
     }
 
     if (state.agentsPane === "agents") {
+      if (state.pendingDeleteSlug) {
+        if (matchesShortcut(key, "escape")) {
+          state.pendingDeleteSlug = null;
+          return true;
+        }
+        return false;
+      }
+      if (
+        key.name === "char" &&
+        key.text === "d" &&
+        !key.ctrl &&
+        !key.alt &&
+        state.inspectedAgent !== "builder" &&
+        cb.onDeleteSpoon
+      ) {
+        state.pendingDeleteSlug = state.inspectedAgent;
+        state.deleteChoice = "cancel";
+        return true;
+      }
       if (matchesShortcut(key, "right") && agentRuns.length > 0) {
         state.agentsPane = "runs";
         if (!state.selectedRunId && agentRuns[0]) {

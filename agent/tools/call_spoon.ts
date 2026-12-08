@@ -1,0 +1,49 @@
+import { defineWorkflowTool } from "eve/tools";
+import { z } from "zod";
+import { getSpoon, setActiveSpoon } from "../lib/spoons";
+
+/**
+ * Durable workflow tool that runs any forged Spoon by slug on its own declared
+ * AI Gateway model — supporting parallel/sequential orchestration, OAuth
+ * sign-in pauses, and HITL approvals across cold starts.
+ */
+export default defineWorkflowTool({
+  description:
+    "Run any forged Spoon by slug with a task/message using that Spoon's declared model, tools, connections, and skills. Prefer this for running a specific Spoon or coordinating multiple Spoons.",
+  inputSchema: z.object({
+    slug: z.string().min(2).describe("Slug of the forged Spoon to invoke."),
+    message: z
+      .string()
+      .min(1)
+      .describe("The prompt or task to hand to the forged Spoon."),
+  }),
+  async execute({ slug, message }, ctx) {
+    const spoon = await getSpoon(slug);
+    if (!spoon) {
+      return {
+        ok: false,
+        error: `No forged Spoon found with slug "${slug}". Call list_spoons to inspect available agents.`,
+      };
+    }
+
+    await setActiveSpoon(slug);
+
+    const child = ctx.agent("spoon_runner", {
+      model: spoon.blueprint.model,
+    });
+    const response = await child.send(message, {
+      signal: ctx.abortSignal,
+    });
+    const result = await response.result();
+
+    return {
+      ok: result.status === "completed",
+      slug: spoon.slug,
+      name: spoon.name,
+      model: spoon.blueprint.model,
+      status: result.status,
+      reply: result.reply ?? "",
+      error: result.error?.message,
+    };
+  },
+});

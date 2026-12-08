@@ -4,6 +4,7 @@ import {
   getSpoon,
   materializeSpoonToDisk,
   renderSpoonProject,
+  SpoonConnectionSpecSchema,
   SpoonScheduleSpecSchema,
   SpoonSkillSpecSchema,
   SpoonToolSpecSchema,
@@ -27,6 +28,10 @@ export default defineTool({
       .array(SpoonToolSpecSchema)
       .optional()
       .describe("Full replacement tool list for the Spoon (omit to keep existing tools)."),
+    connections: z
+      .array(SpoonConnectionSpecSchema)
+      .optional()
+      .describe("Full replacement MCP/OpenAPI/Vercel Connect connections list for the Spoon."),
     skills: z.array(SpoonSkillSpecSchema).optional(),
     schedules: z.array(SpoonScheduleSpecSchema).optional(),
   }),
@@ -41,6 +46,7 @@ export default defineTool({
       tagline: input.tagline ?? existing.blueprint.tagline,
       instructions: input.instructions ?? existing.blueprint.instructions,
       tools: input.tools ?? existing.blueprint.tools,
+      connections: input.connections ?? existing.blueprint.connections ?? [],
       skills: input.skills ?? existing.blueprint.skills,
       schedules: input.schedules ?? existing.blueprint.schedules,
     };

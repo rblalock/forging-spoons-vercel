@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { runApp } from "tui";
 import { agentServer } from "tui/agent";
 import { createDemoSpoons, ForgeHttpClient } from "./protocol.ts";
@@ -8,9 +10,48 @@ import {
   FORGE_THEME,
   getConversation,
   handleStudioKey,
+  mergeRemoteRuns,
   renderStudio,
   setToast,
 } from "./studio.ts";
+
+function readDotEnvLocal(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    const raw = readFileSync(path.join(process.cwd(), ".env.local"), "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let val = trimmed.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      out[key] = val;
+    }
+  } catch {
+    // .env.local not present — fine.
+  }
+  return out;
+}
+
+function resolveLinkedVercelUrl(): string | null {
+  try {
+    const raw = readFileSync(path.join(process.cwd(), ".vercel", "project.json"), "utf8");
+    const parsed = JSON.parse(raw) as { projectName?: string };
+    if (parsed.projectName) {
+      return `https://${parsed.projectName}.vercel.app`;
+    }
+  } catch {
+    // .vercel/project.json not present.
+  }
+  return null;
+}
 
 function parseArgs(argv: string[]): {
   baseUrl: string;
@@ -18,23 +59,40 @@ function parseArgs(argv: string[]): {
   bypassToken?: string;
   demo: boolean;
 } {
-  let baseUrl = process.env.EVE_URL ?? "http://127.0.0.1:2000";
-  let token = process.env.VERCEL_OIDC_TOKEN ?? process.env.EVE_BEARER_TOKEN;
-  let bypassToken = process.env.VERCEL_PROTECTION_BYPASS;
+  const dotEnv = readDotEnvLocal();
+  let prod = false;
+  let explicitUrl: string | undefined;
+  let token =
+    process.env.VERCEL_OIDC_TOKEN ??
+    process.env.EVE_BEARER_TOKEN ??
+    dotEnv.VERCEL_OIDC_TOKEN ??
+    dotEnv.EVE_BEARER_TOKEN;
+  let bypassToken = process.env.VERCEL_PROTECTION_BYPASS ?? dotEnv.VERCEL_PROTECTION_BYPASS;
   let demo = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--url" && argv[i + 1]) {
-      baseUrl = argv[++i]!;
+      explicitUrl = argv[++i]!;
     } else if (arg === "--token" && argv[i + 1]) {
       token = argv[++i]!;
     } else if (arg === "--bypass" && argv[i + 1]) {
       bypassToken = argv[++i]!;
+    } else if (arg === "--prod") {
+      prod = true;
     } else if (arg === "--demo") {
       demo = true;
     }
   }
+
+  const baseUrl =
+    explicitUrl ??
+    (prod
+      ? (process.env.FORGING_SPOONS_PROD_URL ??
+          dotEnv.FORGING_SPOONS_PROD_URL ??
+          resolveLinkedVercelUrl() ??
+          "http://127.0.0.1:2000")
+      : (process.env.EVE_URL ?? "http://127.0.0.1:2000"));
 
   return { baseUrl, token, bypassToken, demo };
 }
@@ -62,9 +120,14 @@ function redraw(): void {
 async function refreshForgeData(): Promise<void> {
   if (config.demo) return;
   try {
-    const [status, roster] = await Promise.all([client.forgeStatus(), client.listSpoons()]);
+    const [status, roster, runsRes] = await Promise.all([
+      client.forgeStatus(),
+      client.listSpoons(),
+      client.listRuns(40).catch(() => ({ runs: [] })),
+    ]);
     state.status = status;
     state.spoons = roster.spoons;
+    mergeRemoteRuns(state, runsRes.runs);
     state.connection = "connected";
     state.connectionDetail = config.baseUrl;
   } catch (err) {
@@ -72,6 +135,27 @@ async function refreshForgeData(): Promise<void> {
     state.connectionDetail = err instanceof Error ? err.message : String(err);
   }
   redraw();
+}
+
+async function deleteForgedAgent(slug: string): Promise<void> {
+  if (config.demo) {
+    state.spoons = state.spoons.filter((s) => s.slug !== slug);
+    if (state.chatTarget === slug) state.chatTarget = null;
+    if (state.inspectedAgent === slug) state.inspectedAgent = "builder";
+    setToast(state, `Deleted ${slug} (demo)`);
+    redraw();
+    return;
+  }
+  try {
+    await client.deleteSpoon(slug);
+    if (state.chatTarget === slug) state.chatTarget = null;
+    if (state.inspectedAgent === slug) state.inspectedAgent = "builder";
+    setToast(state, `Deleted ${slug}`);
+    await refreshForgeData();
+  } catch (err) {
+    setToast(state, `Delete failed: ${err instanceof Error ? err.message : String(err)}`);
+    redraw();
+  }
 }
 
 function attachStream(key: string, sessionId: string): void {
@@ -291,6 +375,9 @@ const callbacks = {
   },
   onTargetAgent: (slug: string | null) => {
     void setChatTarget(slug);
+  },
+  onDeleteSpoon: (slug: string) => {
+    void deleteForgedAgent(slug);
   },
   onRefresh: () => {
     setToast(state, "Synced");

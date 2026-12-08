@@ -86,8 +86,8 @@ export default photonIMessageChannel({
       explicit === "builder"
         ? `Explicit target: builder. Stay in builder mode (do not delegate to spoon_runner unless asked) and prefix your reply with "[builder] ".`
         : explicit && spoons.some((s) => s.slug === explicit)
-          ? `Explicit target: forged agent "${explicit}". Call activate_spoon({ slug: "${explicit}" }), delegate directly to spoon_runner, and prefix your iMessage reply with "[${explicit}] ".`
-          : `Auto-routing enabled. If the text is clearly for one of the forged agents below, call activate_spoon + spoon_runner and prefix your reply with "[<slug>] ". If the user wants to create/edit/manage agents, handle it as builder and prefix with "[builder] ". If two agents could equally apply, ask a 1-line clarifying question.`;
+          ? `Explicit target: forged agent "${explicit}". Call call_spoon({ slug: "${explicit}", message: ... }) directly and prefix your iMessage reply with "[${explicit}] ".`
+          : `Auto-routing enabled. If the text is clearly for one of the forged agents below, call call_spoon({ slug: "<slug>", message: ... }) and prefix your reply with "[<slug>] ". If the user wants to create/edit/manage agents, handle it as builder and prefix with "[builder] ". If two agents could equally apply, ask a 1-line clarifying question.`;
 
     return {
       auth,
