@@ -74,10 +74,29 @@ function runKey(sessionId: string, turnId: string): string {
 
 function channelLabel(raw?: string): string {
   if (!raw) return "eve";
-  if (raw.includes("photon")) return "iMessage";
-  if (raw.includes("schedule")) return "schedule";
-  if (raw.includes("eve")) return "eve";
+  const lower = raw.toLowerCase();
+  if (lower.includes("photon") || lower.includes("imessage")) return "iMessage";
+  if (lower.includes("schedule")) return "schedule";
+  if (lower.includes("eve")) return "eve";
   return raw.replace(/^channel:/, "");
+}
+
+function inferChannel(opts: {
+  cached?: string;
+  channelName?: string;
+  channelKind?: string;
+  principalId?: string;
+  prompt?: string;
+  context?: readonly string[];
+}): string {
+  if (opts.channelKind && /photon|imessage/i.test(opts.channelKind)) return "iMessage";
+  if (opts.channelName && /photon|imessage/i.test(opts.channelName)) return "iMessage";
+  if (opts.principalId?.toLowerCase().startsWith("photon:")) return "iMessage";
+  if (opts.context?.some((c) => /Inbound Photon iMessage/i.test(c))) return "iMessage";
+  if (opts.prompt?.startsWith("Tapback:")) return "iMessage";
+  if (opts.prompt?.startsWith("Scheduled run for forged Spoon")) return "schedule";
+  if (opts.cached && opts.cached !== "eve") return opts.cached;
+  return channelLabel(opts.channelKind ?? opts.channelName ?? opts.cached);
 }
 
 async function flushDirty(): Promise<void> {
@@ -108,20 +127,28 @@ export default defineInstrumentation({
     },
 
     "delivery.consumed": (event) => {
-      if (event.delivery?.channelName) {
-        sessionChannels.set(event.sessionId, channelLabel(event.delivery.channelName));
-      }
       const rawText = extractMessageText(event.input?.message);
+      const detectedChannel = inferChannel({
+        cached: sessionChannels.get(event.sessionId),
+        channelKind: event.delivery?.channelKind,
+        channelName: event.delivery?.channelName,
+        prompt: rawText,
+        context: event.input?.context,
+      });
+      sessionChannels.set(event.sessionId, detectedChannel);
       if (rawText) {
         sessionLatestPrompt.set(event.sessionId, rawText);
-        if (event.turnId) {
-          const run = activeRuns.get(runKey(event.sessionId, event.turnId));
-          if (run) {
+      }
+      if (event.turnId) {
+        const run = activeRuns.get(runKey(event.sessionId, event.turnId));
+        if (run) {
+          run.channel = detectedChannel;
+          if (rawText) {
             run.prompt = cleanPrompt(rawText);
             const inferred = inferAgentFromText(rawText);
             if (inferred) run.agent = inferred;
-            dirtyRunIds.add(run.id);
           }
+          dirtyRunIds.add(run.id);
         }
       }
     },
@@ -132,7 +159,12 @@ export default defineInstrumentation({
       const now = Date.now();
       const rawPrompt = sessionLatestPrompt.get(event.sessionId) ?? "";
       const agent = inferAgentFromText(rawPrompt) ?? "builder";
-      const channel = sessionChannels.get(event.sessionId) ?? "eve";
+      const channel = inferChannel({
+        cached: sessionChannels.get(event.sessionId),
+        principalId: event.initiatorPrincipal?.id ?? event.currentPrincipal?.id,
+        prompt: rawPrompt,
+      });
+      sessionChannels.set(event.sessionId, channel);
       const id = runKey(event.sessionId, event.turnId);
       const run: PersistedRun = {
         id,
