@@ -335,6 +335,6 @@ test("Spoon blueprint renders dynamic Vercel Connect MCP connection files", () =
   const files = renderSpoonProject(blueprint);
   const connFile = files.find((f) => f.path === "agent/connections/linear.ts");
   assert.ok(connFile);
-  assert.ok(connFile.content.includes('connect("linear/linear-triage")'));
+  assert.ok(connFile.content.includes('connect({ connector: "linear/linear-triage", autoProvision: true })'));
   assert.ok(connFile.content.includes("defineMcpClientConnection"));
 });

@@ -14,11 +14,19 @@ function resolveApproval(mode: SpoonConnectionSpec["approval"]) {
 }
 
 function resolveAuth(conn: SpoonConnectionSpec) {
-  if (conn.authMode === "vercel-connect-user" && conn.connectorUid) {
-    return connect(conn.connectorUid);
+  const uid = conn.connectorUid?.trim() || conn.name;
+  if (conn.authMode === "vercel-connect-user") {
+    return connect({
+      connector: uid,
+      autoProvision: true,
+    });
   }
-  if (conn.authMode === "vercel-connect-app" && conn.connectorUid) {
-    return connect({ connector: conn.connectorUid, principalType: "app" });
+  if (conn.authMode === "vercel-connect-app") {
+    return connect({
+      connector: uid,
+      principalType: "app",
+      autoProvision: true,
+    });
   }
   if (conn.authMode === "env-bearer" && conn.envVar) {
     const envVar = conn.envVar;

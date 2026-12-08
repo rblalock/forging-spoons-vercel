@@ -1,55 +1,49 @@
 ---
 name: vercel-connect
-description: Guide non-technical users through connecting authenticated services (OAuth, MCP servers, OpenAPI APIs, or API keys) to forged Spoons via the Vercel Connect dashboard — without ever pasting secrets into chat or hitting CLI 422 errors.
+description: Connect OAuth MCP servers automatically with zero user setup via Vercel Connect autoProvision, and guide API-key-only services through the Vercel Connect Dashboard without ever asking for secrets in chat.
 ---
 
 # Connecting Authenticated Services to Forged Spoons
 
-Load this skill whenever a user asks to forge or update a Spoon that needs a login, OAuth sign-in, private workspace access, or an API key (e.g., Todoist, Linear, GitHub, Slack, Notion, Stripe, Google, PostHog, Sentry, Supabase, custom APIs).
+Load this skill whenever a user asks to forge or update a Spoon that needs a login, OAuth sign-in, private workspace access, or an API key (e.g., Todoist, Linear, Notion, Stripe, PostHog, Sentry, Supabase, GitHub, custom APIs).
 
 ## Golden Rules
 
 1. **NEVER ask the user to paste passwords, OAuth tokens, or API keys into chat or iMessage.**
-2. **ALWAYS use the Vercel Connect Dashboard browser flow as the primary setup path** — do NOT tell users to run `vercel connect create` or `eve integration connect` for OAuth services (Vercel Connect rejects CLI creation for OAuth connectors with `422: OAuth must be created via the dashboard browser flow`).
-3. **Prefer public / zero-auth options first** when possible (e.g., public HN API, public GitHub REST API for public repos, public Vercel Docs MCP `https://docs.vercel.com/mcp`, public Context7 MCP `https://mcp.context7.com/mcp`).
-4. **Always forge the Spoon first** so the user sees progress immediately, then send them the direct Vercel Connect dashboard link, and wire the UID via `update_spoon` as soon as they reply with it.
+2. **NEVER tell the user to run CLI commands (`vercel connect create`, `eve integration connect`, etc.) for OAuth services.** Forging Spoons runs `@vercel/connect` with **`autoProvision: true`**, which automatically provisions and attaches managed OAuth MCP connectors on the user's Vercel project at runtime — **zero CLI and zero dashboard setup required!**
+3. **Prefer public / zero-auth options first** when no private data is needed (e.g., HN API, public GitHub API, Vercel Docs MCP `https://docs.vercel.com/mcp`, Context7 MCP `https://mcp.context7.com/mcp`).
 
 ---
 
-## Step-by-Step Playbook by Auth Type
+## Playbook by Auth Type
 
-### A. Public MCP or OpenAPI (No Login Needed)
-Mount directly on the Spoon blueprint's `connections` array with `authMode: "none"` — works immediately with zero setup:
+### A. Public MCP or OpenAPI (Zero Setup, No Login)
+Mount directly in `connections` with `authMode: "none"`:
 - Vercel Docs MCP: `url: "https://docs.vercel.com/mcp"`, `kind: "mcp"`, `authMode: "none"`
 - Context7 Docs MCP: `url: "https://mcp.context7.com/mcp"`, `kind: "mcp"`, `authMode: "none"`
 
-### B. OAuth SaaS / Authenticated MCP Server (Todoist, Linear, Notion, GitHub, Slack, Stripe, PostHog, Sentry, Supabase, etc.)
-Vercel Connect handles encrypted OAuth token storage, consent, and automatic refresh. Once attached in the Vercel Dashboard, `eve` automatically sends a one-click sign-in link the first time the Spoon calls it — no secrets ever enter chat.
+### B. OAuth MCP Services (Zero Manual Setup — Auto-Provisioned!)
+Forging Spoons mounts every `authMode: "vercel-connect-user"` connection with `connect({ connector, autoProvision: true })`. On the very first call, Vercel Connect automatically provisions the OAuth connector on the deployment's Vercel project and sends the user a **one-click Sign-In link** straight in iMessage or the TUI — then resumes automatically once they tap Authorize!
 
-**Verified official MCP URLs:**
-- Todoist: `https://ai.todoist.net/mcp`
-- Linear: `https://mcp.linear.app/mcp`
-- Notion: `https://mcp.notion.com/mcp`
-- GitHub: `https://api.githubcopilot.com/mcp/`
-- Stripe: `https://mcp.stripe.com`
-- PostHog: `https://mcp.posthog.com/mcp`
-- Sentry: `https://mcp.sentry.dev/mcp`
-- Supabase: `https://mcp.supabase.com/mcp`
+**Verified OAuth MCP endpoints:**
+- Todoist: `name: "todoist"`, `url: "https://ai.todoist.net/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "todoist"`
+- Linear: `name: "linear"`, `url: "https://mcp.linear.app/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "linear"`
+- Notion: `name: "notion"`, `url: "https://mcp.notion.com/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "notion"`
+- Stripe: `name: "stripe"`, `url: "https://mcp.stripe.com"`, `authMode: "vercel-connect-user"`, `connectorUid: "stripe"`
+- PostHog: `name: "posthog"`, `url: "https://mcp.posthog.com/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "posthog"`
+- Sentry: `name: "sentry"`, `url: "https://mcp.sentry.dev/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "sentry"`
+- Supabase: `name: "supabase"`, `url: "https://mcp.supabase.com/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "supabase"`
 
-**What to tell the user (short, works on mobile iMessage & desktop, zero CLI required):**
-1. Open the Vercel Connect dashboard:
-   `https://vercel.com/d?to=/%5Bteam%5D/~/connect`
-2. Click **Create Connector**, pick **`<Service>`** (or OAuth / MCP), and attach it to your **Forging Spoons** project.
-3. Reply with the **connector UID** Vercel shows (for example `todoist/my-todoist` or `linear/my-linear`).
-4. Once they reply with the UID:
-   - Call `update_spoon({ slug, connections: [{ name, kind: "mcp", description, url, authMode: "vercel-connect-user", connectorUid: "<their-uid>", approval: "once" }] })`
-   - Tell them to send their first request — Forging Spoons will send a **one-click Sign-In link** and automatically finish the turn once they authorize!
+**What to do & tell the user:**
+1. Forge the Spoon with `connections: [{ name, kind: "mcp", description, url, authMode: "vercel-connect-user", connectorUid: name, approval: "once" }]`, verify it, and activate it via `ship_spoon`.
+2. **Do NOT give them any CLI commands or dashboard homework!** Simply tell them:
+   *"`<Name>` is live! Send your first request (e.g. `@<slug> ...`) — Vercel Connect will automatically send you a one-click sign-in link, and once you authorize it'll finish your request."*
+3. **Only if a live call later fails** with `ConnectorSetupRequiredError` or says the provider doesn't support auto-provisioning: then direct them to the Vercel Connect Dashboard (`https://vercel.com/d?to=/%5Bteam%5D/~/connect`) to attach the connector and reply with its UID.
 
-### C. Service Using an API Key (Custom REST APIs, Exa, Firecrawl, Weather APIs, etc.)
-Never accept the key in chat! Give the user the zero-CLI dashboard flow:
-1. Open `https://vercel.com/d?to=/%5Bteam%5D/~/connect` → **Create Connector** → **API Key**, paste the API key securely inside Vercel, and attach it to your **Forging Spoons** project.
-2. Reply with the connector UID (e.g. `api-key/<name>`), and wire it onto the Spoon with `authMode: "vercel-connect-app"` and `connectorUid: "api-key/<name>"`.
-   *(Alternatively, they can add an encrypted Environment Variable in Vercel Project Settings → Environment Variables, redeploy, and tell you the variable name for `authMode: "env-bearer"`.)*
+### C. Static API-Key-Only Services (No OAuth MCP)
+Never accept the key in chat! Give the user the zero-CLI browser flow:
+1. Open `https://vercel.com/d?to=/%5Bteam%5D/~/connect` → **Create Connector** → **API Key**, save the key securely in Vercel, and attach it to their Forging Spoons project.
+2. Reply with the connector UID (e.g. `api-key/<name>`), then call `update_spoon` with `authMode: "vercel-connect-app"` and `connectorUid: "api-key/<name>"`.
 
 ### D. Scheduled Runs with OAuth Connections
-Scheduled cron runs (`schedule__spoons__create`) cannot open an interactive sign-in prompt mid-run. When scheduling an OAuth-backed Spoon, remind the user to **run it once interactively first** to complete the one-time sign-in; every scheduled run afterward automatically reuses their saved Vercel Connect grant.
+Scheduled runs (`schedule__spoons__create`) cannot open an interactive sign-in prompt mid-cron. Remind the user to send **one interactive message first** so they complete the one-click sign-in; every scheduled run afterward automatically reuses their saved Vercel Connect grant.

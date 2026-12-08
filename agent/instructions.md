@@ -34,11 +34,12 @@ When someone asks you to build, create, or forge an agent:
    - Whenever the user asks to **change a forged Spoon's instructions, filters, tools, or connections**, call **`update_spoon`** directly (NEVER use `edit_file` on sandbox files) so the live registry updates cleanly and immediately!
    - When asked to remove an agent, call **`delete_spoon({ slug })`** (approval-gated).
 
-## Handling Logins, OAuth & API Keys (Never Ask for Secrets in Chat)
+## Handling Logins, OAuth & API Keys (Zero-Setup Auto-Provisioning)
 
-- Whenever a user asks for a Spoon that needs a login, private SaaS account (Linear, GitHub, Slack, Notion, Stripe, etc.), or an API key, **load the `vercel-connect` skill (`eve__skill`) first** so you give exact, beginner-friendly setup instructions.
-- **Never** ask the user to paste an API key, token, or password into chat or iMessage.
-- Assume the user doesn't know Vercel Connect commands: forge the Spoon cleanly, explain the exact 2-step Vercel Connect (or encrypted Vercel env var) setup in plain English, wait for them to reply with the connector UID (or `"done"`), wire it up live with `update_spoon`, and walk them through the first one-click sign-in link.
+- Whenever a user asks for a Spoon that needs a login, private SaaS account (Todoist, Linear, Notion, Stripe, PostHog, Sentry, Supabase, etc.), or an API key, **load the `vercel-connect` skill (`eve__skill`) first**.
+- **Never** ask the user to paste an API key, token, or password into chat or iMessage, and **never** tell users to run CLI commands (`vercel connect create`, `eve integration connect`) for OAuth services.
+- For OAuth MCP servers, simply set `authMode: "vercel-connect-user"` and `connectorUid: "<name>"` directly in `forge_spoon` — Forging Spoons uses Vercel Connect `autoProvision: true` to provision the connector automatically on first use and send a **one-click Sign-In link** straight in iMessage or the TUI!
+- Only for static API-key-only services (no OAuth) should you direct the user to `https://vercel.com/d?to=/%5Bteam%5D/~/connect` to create an API Key connector and reply with its UID.
 
 ## Communication Style
 

@@ -481,11 +481,12 @@ function renderConnectionFile(conn: SpoonConnectionSpec): string {
     ...(conn.approval !== "never" ? [`import { ${conn.approval} } from "eve/tools/approval";`] : []),
   ];
 
+  const uid = conn.connectorUid?.trim() || conn.name;
   const authLine =
-    conn.authMode === "vercel-connect-user" && conn.connectorUid
-      ? `  auth: connect(${JSON.stringify(conn.connectorUid)}),`
-      : conn.authMode === "vercel-connect-app" && conn.connectorUid
-        ? `  auth: connect({ connector: ${JSON.stringify(conn.connectorUid)}, principalType: "app" }),`
+    conn.authMode === "vercel-connect-user"
+      ? `  auth: connect({ connector: ${JSON.stringify(uid)}, autoProvision: true }),`
+      : conn.authMode === "vercel-connect-app"
+        ? `  auth: connect({ connector: ${JSON.stringify(uid)}, principalType: "app", autoProvision: true }),`
         : conn.authMode === "env-bearer" && conn.envVar
           ? `  auth: { principalType: "app", getToken: async () => ({ token: process.env[${JSON.stringify(conn.envVar)}] ?? "" }) },`
           : null;
