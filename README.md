@@ -18,9 +18,10 @@ Text **Forging Spoons** over iMessage — or chat in the native terminal studio 
    - In the **Forging Spoons TUI**: interactive **Approval Dialog** (`Enter` to approve, `Esc` to deny)
    - On **Photon iMessage**: react with a **👍 tapback** to approve or **👎 tapback** to deny
    - Once approved, the Spoon goes **LIVE IMMEDIATELY inside your running Vercel deployment** — no manual `git push` or `eve deploy` needed! (Locally it also exports a standalone `spoons/<slug>/` repo if you ever want to eject it.)
-4. **Run Real Forged Tools & Schedules Immediately** —
-   - **`spoon_runner`** (`agent/subagents/spoon_runner/`): uses `defineDynamic` for **instructions**, **tools** (`tools/spoon_tools.ts` dynamically materializes every forged tool and executes its real TypeScript implementation inside Vercel Sandbox!), and **skills** (`skills/spoon_skills.ts`). Just text *"ask hn-launch-scout what's trending right now"* and it runs live!
-   - **Dynamic Schedules (`agent/schedules/spoons.ts`)**: uses `defineDynamicSchedules` + `vercelScheduleProvider()` so asking *"run this every morning at 8am"* arms a real live Vercel Schedule that wakes up and texts you the result over Photon iMessage!
+4. **Run Real Forged Tools, Dynamic Connections, Handoffs & Schedules Immediately** —
+   - **`call_spoon` & `spoon_runner`** (`agent/tools/call_spoon.ts`, `agent/subagents/spoon_runner/`): runs any forged Spoon on its own declared AI Gateway model using `defineDynamic` for **instructions**, **tools** (executed live inside Vercel Sandbox), **MCP & OpenAPI connections** (`spoon-connections.ts` with **Vercel Connect** OAuth / API-key auth so tokens never touch model context), **Code Mode (`workflow`)** for durable QuickJS-WASM orchestration, and **Spoon-to-Spoon handoffs (`handoff_spoon`)**.
+   - **Dynamic Schedules (`agent/schedules/spoons.ts`)**: uses `defineDynamicSchedules` + `vercelScheduleProvider()` with `quietIfNothingNew` + `no_reply` so monitor Spoons stay silent when nothing changed and only text you over Photon iMessage when something actionable happens.
+   - **Cross-Channel Live Observability (`agent/instrumentation/runs.ts` + `otel.ts`)**: captures every turn, span, approval, sign-in, and log across iMessage, Schedules, and TUI into Vercel Blob + Vercel Agent Runs — synced live to the TUI's `Agents → sessions & runs` view.
    - **`forged_remote`** (`agent/subagents/forged_remote.ts`): if you ever deploy a Spoon as its own standalone Vercel project, dynamically mounts it via `defineRemoteAgent({ auth: vercelOidc() })`.
 5. **Native `tui-sdk` Studio + Agent-Native MCP (`tui/agent`)** — Built with Vercel Labs' [`tui-sdk.dev`](https://tui-sdk.dev/docs) and compiled to a standalone native binary via `scriptc`. Exposes `forging-spoons mcp` so other AI agents (`fx`, Claude Code, Codex) can `snapshot` and `act` on the running studio — while HITL approval dialogs stay locked to human input.
 
@@ -56,7 +57,8 @@ Or compile to a standalone native executable with `scriptc`:
 
 ```bash
 npm run tui:build
-./dist/forging-spoons
+./dist/forging-spoons          # connects to local eve dev (http://127.0.0.1:2000)
+./dist/forging-spoons --prod   # auto-connects to your linked Vercel production URL + OIDC token
 ```
 
 Want to preview the TUI offline without starting a server?
@@ -70,11 +72,13 @@ npm run tui -- --demo
 | Key | Action |
 | --- | --- |
 | `Tab` | Switch between **Chat** and **Agents** views |
-| `Enter` | Send message / target selected agent in Chat / confirm approval |
-| `Esc` | Return to `builder` when chatting with a forged agent (or deny modal) |
-| `[` / `]` | Step through trace spans on the **Agents** timeline |
-| `Ctrl+R` | Refresh agents & status |
-| `Ctrl+N` | Start a fresh session |
+| `Ctrl+T` / `Ctrl+P` | Quick-cycle forward / backward through agents directly in **Chat** |
+| `Enter` | Send message / target selected agent in Chat / open full Span Inspector modal / confirm dialog |
+| `Esc` | Return to `builder` in Chat / back out of run detail / close modal |
+| `[` / `]` | Step through trace spans on a run's waterfall timeline |
+| `d` | Delete selected forged agent on **Agents** (with confirmation) |
+| `Ctrl+R` | Refresh agents, runs & status |
+| `Ctrl+N` | Start a fresh session for the current agent |
 | `Ctrl+C` | Quit |
 
 ---
