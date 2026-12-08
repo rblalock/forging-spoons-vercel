@@ -40,7 +40,7 @@ function readDotEnvLocal(): Record<string, string> {
   return out;
 }
 
-function resolveLinkedVercelUrl(): string | null {
+function resolveLinkedVercelUrl(): string | undefined {
   try {
     const raw = readFileSync(path.join(process.cwd(), ".vercel", "project.json"), "utf8");
     const parsed = JSON.parse(raw) as { projectName?: string };
@@ -50,7 +50,7 @@ function resolveLinkedVercelUrl(): string | null {
   } catch {
     // .vercel/project.json not present.
   }
-  return null;
+  return undefined;
 }
 
 function printHelp(): void {
