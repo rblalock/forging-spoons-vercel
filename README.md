@@ -14,9 +14,9 @@ Built for the **[eve Builder Challenge](https://eve.dev/challenge)**.
 
 ## Watch the 2-Minute Walkthrough
 
-![Watch the Forging Spoons 2-minute walkthrough — Text agents into existence](docs/video-poster.png)
+[![Watch the Forging Spoons 2-minute walkthrough — Text agents into existence](docs/video-poster.png)](https://youtu.be/ChCwkKa9s1k)
 
-*(Full 1080p voiceover walkthrough — YouTube link coming right after upload.)*
+[Watch on YouTube →](https://youtu.be/ChCwkKa9s1k)
 
 ---
 
