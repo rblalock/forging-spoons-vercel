@@ -1140,11 +1140,15 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
   } else if (state.tab === "chat") {
     let fx = text(frame, margin, footerY, "tab", muted);
     fx = text(frame, fx, footerY, " agents   ", faint);
+    if (state.spoons.length > 0) {
+      fx = text(frame, fx, footerY, "ctrl+t", muted);
+      fx = text(frame, fx, footerY, " switch agent   ", faint);
+    }
     fx = text(frame, fx, footerY, "enter", muted);
     fx = text(frame, fx, footerY, " send   ", faint);
     if (state.chatTarget) {
       fx = text(frame, fx, footerY, "esc", muted);
-      fx = text(frame, fx, footerY, " back to builder   ", faint);
+      fx = text(frame, fx, footerY, " builder   ", faint);
     }
     fx = text(frame, fx, footerY, "ctrl+c", muted);
     text(frame, fx, footerY, " quit", faint);
@@ -1408,8 +1412,10 @@ function renderChatView(
 
       if (convo.draft.length === 0) {
         const placeholder = state.chatTarget
-          ? `Message ${state.chatTarget} (esc to return to builder)`
-          : "Ask to build an agent, or press Tab to open Agents";
+          ? `Message ${state.chatTarget} (ctrl+t switch · esc builder)`
+          : state.spoons.length > 0
+            ? "Ask to build an agent, or ctrl+t to switch agents"
+            : "Ask to build an agent, or press Tab to open Agents";
         text(
           frame,
           strip.x + 3 + prefix.length,
@@ -2027,9 +2033,25 @@ export function handleStudioKey(
     cb.onNewSession();
     return true;
   }
-  if (state.tab === "chat" && state.chatTarget && !state.pendingApproval && matchesShortcut(key, "escape")) {
-    cb.onTargetAgent(null);
-    return true;
+  if (state.tab === "chat" && !state.pendingApproval) {
+    if (matchesShortcut(key, "ctrl+t") || matchesShortcut(key, "ctrl+p")) {
+      const targets: Array<string | null> = [null];
+      for (const s of state.spoons) targets.push(s.slug);
+      if (targets.length > 1) {
+        const curIdx = targets.indexOf(state.chatTarget);
+        const delta = matchesShortcut(key, "ctrl+p") ? -1 : 1;
+        const nextIdx = (curIdx < 0 ? 0 : curIdx + delta + targets.length) % targets.length;
+        const nextTarget = targets[nextIdx] ?? null;
+        state.inspectedAgent = nextTarget ?? "builder";
+        cb.onTargetAgent(nextTarget);
+      }
+      return true;
+    }
+    if (state.chatTarget && matchesShortcut(key, "escape")) {
+      state.inspectedAgent = "builder";
+      cb.onTargetAgent(null);
+      return true;
+    }
   }
 
   if (state.tab === "agents" && !state.pendingApproval) {

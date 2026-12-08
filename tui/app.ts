@@ -168,7 +168,7 @@ async function sendPrompt(raw: string): Promise<void> {
       role: "agent",
       sender: key,
       at: Date.now(),
-      body: "`tab` switch between Chat and Agents · `/use <slug>` talk to an agent · `/builder` return to builder · `/new` fresh session · `/refresh` sync · `/quit` exit",
+      body: "`tab` switch Chat/Agents · `ctrl+t` / `ctrl+p` cycle agents in Chat · `/use <slug>` talk to an agent · `/builder` return to builder · `/new` fresh session · `/refresh` sync · `/quit` exit",
     });
     redraw();
     return;

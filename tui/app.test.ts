@@ -200,6 +200,22 @@ test("Forging Spoons TUI drills Agents -> Sessions/Runs -> Trace & Logs, targets
   const scoutChat = app.screen().join("\n");
   assert.ok(scoutChat.includes("Connected to hn-launch-scout"));
   assert.ok(!scoutChat.includes("Describe an agent to build"));
+  assert.ok(scoutChat.includes("ctrl+t switch agent"));
+
+  // Quick agent cycling directly from Chat via Ctrl+T (forward) and Ctrl+P (backward)
+  app.press("ctrl+t");
+  app.advance(20);
+  assert.equal(state.tab, "chat");
+  assert.equal(state.chatTarget, null);
+  app.press("ctrl+t");
+  app.advance(20);
+  assert.equal(state.chatTarget, "hn-launch-scout");
+  app.press("ctrl+p");
+  app.advance(20);
+  assert.equal(state.chatTarget, null);
+  app.press("ctrl+p");
+  app.advance(20);
+  assert.equal(state.chatTarget, "hn-launch-scout");
 
   // Normal background cell uses terminal default (no opaque black box behind text)
   assert.equal(app.cell(0, 0).bg, "default");
