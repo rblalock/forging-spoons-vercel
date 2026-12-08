@@ -25,7 +25,7 @@ Mount directly in `connections` with `authMode: "none"`:
 ### B. OAuth MCP Services (Zero Manual Setup — Auto-Provisioned!)
 Forging Spoons mounts every `authMode: "vercel-connect-user"` connection with `connect({ connector, autoProvision: true })`. On the very first call, Vercel Connect automatically provisions the OAuth connector on the deployment's Vercel project and sends the user a **one-click Sign-In link** straight in iMessage or the TUI — then resumes automatically once they tap Authorize!
 
-**Verified OAuth MCP endpoints:**
+**Verified OAuth MCP endpoints that support automatic zero-setup (`autoProvision: true`):**
 - Todoist: `name: "todoist"`, `url: "https://ai.todoist.net/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "todoist"`
 - Linear: `name: "linear"`, `url: "https://mcp.linear.app/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "linear"`
 - Notion: `name: "notion"`, `url: "https://mcp.notion.com/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "notion"`
@@ -33,6 +33,12 @@ Forging Spoons mounts every `authMode: "vercel-connect-user"` connection with `c
 - PostHog: `name: "posthog"`, `url: "https://mcp.posthog.com/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "posthog"`
 - Sentry: `name: "sentry"`, `url: "https://mcp.sentry.dev/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "sentry"`
 - Supabase: `name: "supabase"`, `url: "https://mcp.supabase.com/mcp"`, `authMode: "vercel-connect-user"`, `connectorUid: "supabase"`
+
+**Important exception — GitHub (`https://api.githubcopilot.com/mcp/`):**
+- GitHub does **NOT** support OAuth Dynamic Client Registration, so `autoProvision: true` will fail on GitHub MCP! **Never** promise one-click automatic sign-in for GitHub.
+- Instead, for GitHub Spoons:
+  1. If the user only needs **public repos**, forge a zero-auth Sandbox tool using GitHub's public REST API (`https://api.github.com/...`) so it works immediately with zero login!
+  2. If the user needs **private repos / their own PRs**, connect GitHub MCP (`https://api.githubcopilot.com/mcp/`) with `authMode: "vercel-connect-app"` and tell them the simplest no-OAuth-app path: generate a read-only GitHub Personal Access Token (`https://github.com/settings/personal-access-tokens/new`), save it as an **API Key** connector in Vercel Connect (`https://vercel.com/d?to=/%5Bteam%5D/~/connect` → Create Connector → **API Key** → attach to their project), and reply with its UID (e.g. `api-key/github`).
 
 **What to do & tell the user:**
 1. Forge the Spoon with `connections: [{ name, kind: "mcp", description, url, authMode: "vercel-connect-user", connectorUid: name, approval: "once" }]`, verify it, and activate it via `ship_spoon`.
