@@ -82,6 +82,8 @@ export interface TraceSpan {
   endMs?: number;
   inputPreview?: string;
   detail: string;
+  fullInput?: string;
+  fullOutput?: string;
 }
 
 export interface LogEntry {
@@ -151,6 +153,8 @@ export interface StudioState {
   drilledRunId: string | null;
   /** Selected span index inside the drilled-down run's trace waterfall. */
   selectedSpanIndex: number;
+  /** When true, opens a full scrollable modal showing the complete untruncated span input & output. */
+  spanModalOpen: boolean;
   runs: RunRecord[];
   editedAt: number;
   pendingApproval: PendingInteraction | null;
@@ -482,6 +486,7 @@ export function createStudioState(options: {
     selectedRunId: demoRuns[0]?.id ?? "",
     drilledRunId: null,
     selectedSpanIndex: 0,
+    spanModalOpen: false,
     runs: demoRuns,
     editedAt: 0,
     pendingApproval: null,
@@ -648,6 +653,7 @@ export function applyStreamEvent(
         startMs: Math.max(0, now - run.startedAtMs),
         inputPreview: summarizeJson(data.input, 600),
         detail: summarizeJson(data.input, 600),
+        fullInput: formatFullPayload(data.input),
       });
       addRunLog(run, "info", name, summarizeJson(data.input, 400) || "started");
       break;
@@ -666,6 +672,8 @@ export function applyStreamEvent(
         span.endMs = Math.max(span.startMs + 1, now - run.startedAtMs);
         const detail = outcome === "completed" ? summarizeJson(data.output, 1200) || "ok" : outcome;
         span.detail = detail;
+        span.fullOutput =
+          outcome === "completed" ? formatFullPayload(data.output) || "ok" : outcome;
         if (convo.runningTool === span.name) convo.runningTool = null;
         addRunLog(
           run,
@@ -833,6 +841,16 @@ function summarizeJson(value: unknown, maxLen = 400): string {
     const raw = (typeof value === "string" ? value : JSON.stringify(value))
       .replace(/\s+/g, " ")
       .trim();
+    return raw.length > maxLen ? `${raw.slice(0, maxLen - 1)}…` : raw;
+  } catch {
+    return "";
+  }
+}
+
+function formatFullPayload(value: unknown, maxLen = 16_000): string {
+  if (value === undefined || value === null) return "";
+  try {
+    const raw = typeof value === "string" ? value : JSON.stringify(value, null, 2);
     return raw.length > maxLen ? `${raw.slice(0, maxLen - 1)}…` : raw;
   } catch {
     return "";
@@ -1135,6 +1153,8 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
     fx = text(frame, fx, footerY, " sessions   ", faint);
     fx = text(frame, fx, footerY, "[ ]", muted);
     fx = text(frame, fx, footerY, " span   ", faint);
+    fx = text(frame, fx, footerY, "enter", muted);
+    fx = text(frame, fx, footerY, " full span   ", faint);
     fx = text(frame, fx, footerY, "↑↓ / wheel", muted);
     fx = text(frame, fx, footerY, " scroll logs   ", faint);
     fx = text(frame, fx, footerY, "tab", muted);
@@ -1166,8 +1186,93 @@ export function renderStudio(frame: Frame, state: StudioState, cb: StudioCallbac
     text(frame, columns - margin - tok.length, footerY, tok, faint);
   }
 
-  // HITL Approval Dialog
   const approval = state.pendingApproval;
+
+  // Full scrollable Span Inspector Dialog (press Enter on a drilled-down run's selected span)
+  const inspectedRun =
+    state.spanModalOpen && state.drilledRunId
+      ? state.runs.find((r) => r.id === state.drilledRunId) ?? null
+      : null;
+  const inspectedSpan = inspectedRun
+    ? [...inspectedRun.spans].sort((a, b) => a.startMs - b.startMs)[state.selectedSpanIndex] ?? null
+    : null;
+  Dialog.Root(
+    frame,
+    {
+      id: "span-inspector",
+      open: inspectedSpan !== null && approval === null,
+      title: inspectedSpan ? ` ${inspectedSpan.name} ` : " Span ",
+      onOpenChange: (open) => {
+        if (!open) state.spanModalOpen = false;
+      },
+    },
+    (root) => {
+      const boxW = Math.min(96, Math.max(44, columns - 6));
+      const boxH = Math.min(28, Math.max(12, rows - 6));
+      Dialog.Content(root, center(frame.rect, boxW, boxH), (content) => {
+        if (!inspectedSpan || !inspectedRun) return;
+        const inner: Rect = {
+          x: content.rect.x + 1,
+          y: content.rect.y,
+          columns: Math.max(12, content.rect.columns - 2),
+          rows: content.rect.rows,
+        };
+        const dur = formatDuration(
+          (inspectedSpan.endMs ?? Date.now() - inspectedRun.startedAtMs) - inspectedSpan.startMs,
+        );
+        text(
+          frame,
+          inner.x,
+          inner.y,
+          `${inspectedSpan.kind} · ${dur} · ${inspectedSpan.status}`,
+          muted,
+          inner,
+        );
+
+        const bodyLines: string[] = [];
+        const wrapW = Math.max(16, inner.columns - 2);
+        const pushSection = (heading: string, contentText: string) => {
+          bodyLines.push(heading);
+          for (const rawLine of contentText.split("\n")) {
+            const pieces = wrap(rawLine, wrapW);
+            bodyLines.push(...(pieces.length > 0 ? pieces : [""]));
+          }
+          bodyLines.push("");
+        };
+
+        if (inspectedSpan.fullInput) {
+          pushSection("INPUT", inspectedSpan.fullInput);
+        }
+        const outText = inspectedSpan.fullOutput ?? inspectedSpan.detail;
+        if (outText) {
+          pushSection("OUTPUT", outText);
+        }
+        if (bodyLines.length === 0) {
+          bodyLines.push("(no payload recorded)");
+        }
+
+        ScrollArea.Root(
+          frame,
+          {
+            id: "span-modal-scroll",
+            label: "Span Detail",
+            autoFocus: true,
+            lines: bodyLines,
+          },
+          (area) =>
+            ScrollArea.Viewport(area, {
+              x: inner.x,
+              y: inner.y + 2,
+              columns: inner.columns,
+              rows: Math.max(1, inner.rows - 4),
+            }),
+        );
+        text(frame, inner.x, inner.y + inner.rows - 1, "↑↓ / wheel scroll · esc close", faint, inner);
+      });
+    },
+  );
+
+  // HITL Approval Dialog
   Dialog.Root(
     frame,
     {
@@ -1772,6 +1877,13 @@ function renderTraceTimeline(
     if (availRows > 1 && chosen.detail) {
       const wrapped = wrap(chosen.detail, Math.max(12, boxRect.columns - 2));
       const bodyLines = wrapped.slice(0, availRows - 1);
+      if (wrapped.length > bodyLines.length || chosen.fullInput || chosen.fullOutput) {
+        const hint = "enter for full detail";
+        const hx = boxRect.x + boxRect.columns - hint.length - 1;
+        if (hx > ix + 20) {
+          text(frame, hx, boxRect.y, hint, frame.styles.style({ fg: ACCENT, bg: PANEL }), boxRect);
+        }
+      }
       bodyLines.forEach((line, idx) => {
         const isLastClipped = idx === bodyLines.length - 1 && wrapped.length > bodyLines.length;
         const shownLine = isLastClipped ? `${line.slice(0, Math.max(0, line.length - 1))}…` : line;
@@ -1924,6 +2036,17 @@ export function handleStudioKey(
     const agentRuns = runsForAgent(state, state.inspectedAgent);
 
     if (state.drilledRunId) {
+      if (state.spanModalOpen) {
+        if (matchesShortcut(key, "escape")) {
+          state.spanModalOpen = false;
+          return true;
+        }
+        return false;
+      }
+      if (matchesShortcut(key, "enter") || (key.name === "char" && key.text === "i")) {
+        state.spanModalOpen = true;
+        return true;
+      }
       if (matchesShortcut(key, "escape") || matchesShortcut(key, "left")) {
         state.drilledRunId = null;
         state.agentsPane = "runs";

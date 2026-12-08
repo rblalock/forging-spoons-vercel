@@ -171,6 +171,17 @@ test("Forging Spoons TUI drills Agents -> Sessions/Runs -> Trace & Logs, targets
   assert.ok(level2.includes("logs"));
   assert.ok(level2.includes("spoon_runner"));
 
+  // Enter inside Level 2 opens full scrollable Span Inspector modal, Esc closes it
+  app.press("enter");
+  app.advance(20);
+  assert.equal(state.spanModalOpen, true);
+  const modalScreen = app.screen().join("\n");
+  assert.ok(modalScreen.includes("OUTPUT"));
+  assert.ok(modalScreen.includes("↑↓ / wheel scroll · esc close"));
+  app.press("escape");
+  app.advance(20);
+  assert.equal(state.spanModalOpen, false);
+
   // 4. Esc backs out to runs, Esc again returns to agents list, Enter targets hn-launch-scout in Chat
   app.press("escape");
   app.advance(20);
