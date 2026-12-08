@@ -48,7 +48,7 @@ export const SpoonScheduleSpecSchema = z.object({
 export const SpoonConnectionSpecSchema = z.object({
   name: z
     .string()
-    .regex(/^[a-z][a-z0-9_-]{1,32}$/, "Use lowercase connection names like linear, github, or docs."),
+    .regex(/^[a-z][a-z0-9-]{1,32}$/, "Use lowercase kebab-case connection names like linear, github, or docs."),
   kind: z.enum(["mcp", "openapi"]),
   description: z.string().min(5),
   url: z

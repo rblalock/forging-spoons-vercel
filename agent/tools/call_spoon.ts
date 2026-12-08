@@ -18,7 +18,8 @@ export default defineWorkflowTool({
       .describe("The prompt or task to hand to the forged Spoon."),
   }),
   async execute({ slug, message }, ctx) {
-    const spoon = await getSpoon(slug);
+    "use workflow";
+    const spoon = await loadAndActivateSpoon(slug);
     if (!spoon) {
       return {
         ok: false,
@@ -26,10 +27,8 @@ export default defineWorkflowTool({
       };
     }
 
-    await setActiveSpoon(slug);
-
     const child = ctx.agent("spoon_runner", {
-      model: spoon.blueprint.model,
+      model: spoon.model,
     });
     const response = await child.send(message, {
       signal: ctx.abortSignal,
@@ -40,10 +39,26 @@ export default defineWorkflowTool({
       ok: result.status === "completed",
       slug: spoon.slug,
       name: spoon.name,
-      model: spoon.blueprint.model,
+      model: spoon.model,
       status: result.status,
       reply: result.reply ?? "",
       error: result.error?.message,
     };
   },
 });
+
+async function loadAndActivateSpoon(slug: string): Promise<{
+  slug: string;
+  name: string;
+  model: string;
+} | null> {
+  "use step";
+  const spoon = await getSpoon(slug);
+  if (!spoon) return null;
+  await setActiveSpoon(slug);
+  return {
+    slug: spoon.slug,
+    name: spoon.name,
+    model: spoon.blueprint.model,
+  };
+}

@@ -14,31 +14,54 @@ export default defineWorkflowTool({
     message: z.string().min(1).describe("Self-contained task or question for the peer Spoon."),
   }),
   async execute({ targetSlug, message }, ctx) {
-    const peer = await getSpoon(targetSlug);
-    if (!peer) {
+    "use workflow";
+    const prep = await preparePeerHandoff(targetSlug);
+    if (!prep.peer) {
       return { ok: false, error: `Peer Spoon "${targetSlug}" does not exist.` };
     }
 
-    const previous = await getActiveSpoon();
-    await setActiveSpoon(targetSlug);
     try {
       const child = ctx.agent("peer_spoon", {
-        model: peer.blueprint.model,
+        model: prep.peer.model,
       });
       const response = await child.send(message, { signal: ctx.abortSignal });
       const result = await response.result();
       return {
         ok: result.status === "completed",
-        peerSlug: peer.slug,
-        peerName: peer.name,
+        peerSlug: prep.peer.slug,
+        peerName: prep.peer.name,
         status: result.status,
         reply: result.reply ?? "",
         error: result.error?.message,
       };
     } finally {
-      if (previous && previous.slug !== targetSlug) {
-        await setActiveSpoon(previous.slug).catch(() => {});
+      if (prep.previousSlug && prep.previousSlug !== targetSlug) {
+        await restoreActiveSpoon(prep.previousSlug);
       }
     }
   },
 });
+
+async function preparePeerHandoff(targetSlug: string): Promise<{
+  previousSlug: string | null;
+  peer: { slug: string; name: string; model: string } | null;
+}> {
+  "use step";
+  const peer = await getSpoon(targetSlug);
+  if (!peer) return { previousSlug: null, peer: null };
+  const previous = await getActiveSpoon();
+  await setActiveSpoon(targetSlug);
+  return {
+    previousSlug: previous?.slug ?? null,
+    peer: {
+      slug: peer.slug,
+      name: peer.name,
+      model: peer.blueprint.model,
+    },
+  };
+}
+
+async function restoreActiveSpoon(slug: string): Promise<void> {
+  "use step";
+  await setActiveSpoon(slug).catch(() => {});
+}
