@@ -53,12 +53,40 @@ function resolveLinkedVercelUrl(): string | null {
   return null;
 }
 
+function printHelp(): void {
+  console.log(`Forging Spoons — Native Terminal Studio (tui-sdk)
+
+Usage:
+  forging-spoons [options]
+  forging-spoons mcp          Run as an MCP server for external AI agents
+
+Options:
+  --prod                      Connect to your linked Vercel production URL (.vercel/project.json + .env.local)
+  --demo                      Launch offline demo mode with sample forged Spoons and trace waterfalls
+  --url <url>                 Connect to a specific eve server URL (default: http://127.0.0.1:2000)
+  --token <token>             Bearer / VERCEL_OIDC_TOKEN override
+  --bypass <token>            Vercel Deployment Protection bypass token
+  -h, --help                  Show this help message and exit
+
+Shortcuts inside the studio:
+  tab                         Switch between Chat and Agents tabs
+  ctrl+t / ctrl+p             Cycle target agent in Chat
+  enter / i                   Inspect full trace span details
+  d                           Delete selected forged Spoon (with confirmation)
+  ctrl+c                      Quit`);
+}
+
 function parseArgs(argv: string[]): {
   baseUrl: string;
   token?: string;
   bypassToken?: string;
   demo: boolean;
 } {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    printHelp();
+    process.exit(0);
+  }
+
   const dotEnv = readDotEnvLocal();
   let prod = false;
   let explicitUrl: string | undefined;
@@ -85,14 +113,25 @@ function parseArgs(argv: string[]): {
     }
   }
 
-  const baseUrl =
-    explicitUrl ??
-    (prod
-      ? (process.env.FORGING_SPOONS_PROD_URL ??
-          dotEnv.FORGING_SPOONS_PROD_URL ??
-          resolveLinkedVercelUrl() ??
-          "http://127.0.0.1:2000")
-      : (process.env.EVE_URL ?? "http://127.0.0.1:2000"));
+  let baseUrl: string;
+  if (explicitUrl) {
+    baseUrl = explicitUrl;
+  } else if (prod) {
+    const resolved =
+      process.env.FORGING_SPOONS_PROD_URL ??
+      dotEnv.FORGING_SPOONS_PROD_URL ??
+      resolveLinkedVercelUrl();
+    if (!resolved) {
+      console.error(
+        "Error: --prod could not find a linked Vercel project (.vercel/project.json) or FORGING_SPOONS_PROD_URL.\n" +
+          "Run `npx eve link` (or `vercel link`), or pass `--url https://<your-project>.vercel.app`.",
+      );
+      process.exit(1);
+    }
+    baseUrl = resolved;
+  } else {
+    baseUrl = process.env.EVE_URL ?? "http://127.0.0.1:2000";
+  }
 
   return { baseUrl, token, bypassToken, demo };
 }
