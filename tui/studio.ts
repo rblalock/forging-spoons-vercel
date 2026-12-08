@@ -637,9 +637,6 @@ export function applyStreamEvent(
       const inputObj = data.input as Record<string, unknown> | undefined;
       const slugFromInput =
         inputObj && typeof inputObj.slug === "string" ? inputObj.slug : undefined;
-      if (slugFromInput && run.agent === "builder") {
-        run.agent = slugFromInput;
-      }
       convo.runningTool = name;
       run.spans.push({
         id: callId,
@@ -678,6 +675,7 @@ export function applyStreamEvent(
         );
         if (
           span.name === "forge_spoon" ||
+          span.name === "update_spoon" ||
           span.name === "verify_spoon" ||
           span.name === "ship_spoon" ||
           span.name === "activate_spoon"
@@ -847,10 +845,7 @@ function formatDuration(ms: number): string {
 }
 
 function runsForAgent(state: StudioState, agentSlug: string): RunRecord[] {
-  if (agentSlug === "builder") return state.runs;
-  return state.runs.filter(
-    (r) => r.agent === agentSlug || r.spans.some((s) => s.agent === agentSlug),
-  );
+  return state.runs.filter((r) => r.agent === agentSlug);
 }
 
 interface RenderedRow {

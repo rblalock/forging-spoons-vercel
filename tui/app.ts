@@ -201,7 +201,7 @@ async function sendPrompt(raw: string): Promise<void> {
   }
 
   const outbound = state.chatTarget
-    ? `Use activate_spoon({ slug: "${state.chatTarget}" }) if needed, then delegate directly to spoon_runner for "${state.chatTarget}" to answer this user request concisely (no [slug] prefix needed in TUI):\n\n${prompt}`
+    ? `Target forged Spoon: "${state.chatTarget}". If the user is asking to modify this Spoon's instructions, filters, or tool code, call update_spoon({ slug: "${state.chatTarget}", ... }) directly (do not use edit_file). Otherwise call activate_spoon({ slug: "${state.chatTarget}" }) if needed and delegate to spoon_runner to answer concisely (no [slug] prefix needed in TUI):\n\n${prompt}`
     : prompt;
 
   try {
@@ -315,6 +315,20 @@ appHandle = runApp({
       action.ref !== "hitl-approval" &&
       action.ref !== "approval-options",
   }),
+});
+
+process.on("unhandledRejection", (reason) => {
+  const key = agentKey(state.chatTarget);
+  const convo = getConversation(state, key);
+  convo.busy = false;
+  convo.messages.push({
+    id: `unhandled_${Date.now()}`,
+    role: "error",
+    sender: "error",
+    at: Date.now(),
+    body: reason instanceof Error ? reason.message : String(reason),
+  });
+  redraw();
 });
 
 if (!config.demo) {

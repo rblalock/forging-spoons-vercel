@@ -135,7 +135,7 @@ test("Forging Spoons TUI drills Agents -> Sessions/Runs -> Trace & Logs, targets
   app.press("enter");
   assert.deepEqual(sent, ["Build a weather agent"]);
 
-  // 2. Tab -> Agents view shows Sessions & Runs list first (Level 1)
+  // 2. Tab -> Agents view shows Sessions & Runs list scoped strictly to the highlighted agent
   app.press("tab");
   app.advance(20);
   assert.equal(state.tab, "agents");
@@ -143,6 +143,19 @@ test("Forging Spoons TUI drills Agents -> Sessions/Runs -> Trace & Logs, targets
   assert.ok(level1.includes("sessions & runs"));
   assert.ok(level1.includes("What AI launches are trending"));
   assert.ok(!level1.includes("← sessions /"));
+
+  // Highlighting builder shows 0 runs (does NOT leak hn-launch-scout's runs)
+  app.press("up");
+  app.advance(20);
+  assert.equal(state.inspectedAgent, "builder");
+  const builderRunsScreen = app.screen().join("\n");
+  assert.ok(builderRunsScreen.includes("0 runs"));
+  assert.ok(!builderRunsScreen.includes("What AI launches are trending"));
+
+  // Move back down to hn-launch-scout before drilling into runs
+  app.press("down");
+  app.advance(20);
+  assert.equal(state.inspectedAgent, "hn-launch-scout");
 
   // 3. Right arrow moves into Runs list, Enter drills down into single-run Trace & Logs (Level 2)
   app.press("right");

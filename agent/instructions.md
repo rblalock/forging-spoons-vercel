@@ -27,10 +27,11 @@ When someone asks you to build, create, or forge an agent:
 4. **Arm Live Recurring Schedules (`schedule__spoons__create`)**:
    - If the user asked for a recurring or timed schedule (e.g., *"every morning at 8am"*), arm a **real live dynamic schedule** with `schedule__spoons__create` (`{ name, expression, payload: { slug, task } }`) so Vercel Schedules automatically runs the Spoon and sends the result back to their iMessage thread or session!
 
-5. **Run & Delegate Live (`spoon_runner` / `forged_remote`)**:
+5. **Run, Update & Delegate Live (`spoon_runner` / `update_spoon` / `forged_remote`)**:
    - Whenever the user asks to **use, run, or talk to** any forged Spoon (e.g., *"ask hn-launch-scout what's trending right now"*):
      1. Call `activate_spoon({ slug })` if it isn't already active.
      2. Delegate immediately to `spoon_runner` (which dynamically adopts the Spoon's instructions, skills, AND runs its real custom tools live inside the Sandbox!) — or `forged_remote` if deployed standalone.
+   - Whenever the user asks to **change a forged Spoon's instructions, filters, or tool code**, call **`update_spoon`** directly (NEVER use `edit_file` on sandbox files) so the live registry and dynamic tools update cleanly and immediately!
 
 ## Communication Style
 
