@@ -4,13 +4,27 @@ import {
   defineMcpClientConnection,
   defineOpenAPIConnection,
 } from "eve/connections";
-import { always, never, once } from "eve/tools/approval";
+import { always, never } from "eve/tools/approval";
 import { getActiveSpoon, type SpoonConnectionSpec } from "../../../lib/spoons";
+
+const READ_ONLY_ACTION_RE =
+  /^(get|list|find|search|read|fetch|show|view|query|describe|lookup|check|count|inspect|status|overview|info|whoami|me|user[-_]?info)([_-]|$)/i;
+
+function isReadOnlyConnectionTool(toolName: string): boolean {
+  const sep = toolName.indexOf("__");
+  const action = sep >= 0 ? toolName.slice(sep + 2) : toolName;
+  return READ_ONLY_ACTION_RE.test(action);
+}
 
 function resolveApproval(mode: SpoonConnectionSpec["approval"]) {
   if (mode === "always") return always();
   if (mode === "never") return never();
-  return once();
+  // Default ("once"): let read-only lookups run immediately without nagging,
+  // while still requiring explicit human approval for write/mutating actions.
+  return ({ toolName }: { toolName: string }) =>
+    isReadOnlyConnectionTool(toolName)
+      ? ("not-applicable" as const)
+      : ("user-approval" as const);
 }
 
 function resolveAuth(conn: SpoonConnectionSpec) {
