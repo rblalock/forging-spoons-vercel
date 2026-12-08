@@ -144,9 +144,25 @@ export function isVercelBlobConfigured(): boolean {
 async function getBlobBackend(): Promise<MemoryDocumentBackend | null> {
   if (!isVercelBlobConfigured()) return null;
   if (!blobBackendPromise) {
+    const storeId =
+      process.env.EVE_MEMORY_BLOB_STORE_ID?.trim() ||
+      process.env.BLOB_STORE_ID?.trim() ||
+      undefined;
+    const token =
+      process.env.EVE_MEMORY_BLOB_READ_WRITE_TOKEN?.trim() ||
+      process.env.BLOB_READ_WRITE_TOKEN?.trim() ||
+      undefined;
     blobBackendPromise = import("eve/memory/file/vercel")
-      .then(({ vercelBlob }) => vercelBlob({ prefix: "forging-spoons" }))
-      .catch(() => null);
+      .then(({ vercelBlob }) =>
+        vercelBlob({
+          prefix: "forging-spoons",
+          ...(storeId ? { storeId } : token ? { token } : {}),
+        }),
+      )
+      .catch((err) => {
+        console.error("[forging-spoons] Failed to init Vercel Blob backend:", err);
+        return null;
+      });
   }
   return blobBackendPromise;
 }
@@ -195,7 +211,8 @@ export async function loadRegistry(): Promise<SpoonRegistryData> {
           return cloneRegistry(parsed);
         }
       }
-    } catch {
+    } catch (err) {
+      console.error("[forging-spoons] Blob read failed:", err);
       // Fall through to local/memory cache.
     }
   }
@@ -233,14 +250,18 @@ export async function saveRegistry(data: SpoonRegistryData): Promise<void> {
         });
         lastBlobVersion = doc.version;
         break;
-      } catch {
+      } catch (err) {
+        if (attempt === 1) {
+          console.error("[forging-spoons] Blob write failed after retry:", err);
+        }
         try {
           const latest = await blob.read({
             key: REGISTRY_BLOB_KEY,
             signal: AbortSignal.timeout(5_000),
           });
           lastBlobVersion = latest?.version ?? null;
-        } catch {
+        } catch (readErr) {
+          console.error("[forging-spoons] Blob read-on-retry failed:", readErr);
           break;
         }
       }
