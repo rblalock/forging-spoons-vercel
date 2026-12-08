@@ -12,6 +12,14 @@ Built for the **[eve Builder Challenge](https://eve.dev/challenge)**.
 
 ---
 
+## Watch the 2-Minute Walkthrough
+
+![Watch the Forging Spoons 2-minute walkthrough — Text agents into existence](docs/video-poster.png)
+
+*(Full 1080p voiceover walkthrough — YouTube link coming right after upload.)*
+
+---
+
 ## What you can actually do with it
 
 - **"Build me a Todoist agent that manages my tasks."** → Forges & sandbox-verifies `todoist-helper` (8/8 checks), asks for a **👍 tapback**, goes live immediately, auto-provisions Todoist OAuth via Vercel Connect with a one-click sign-in link, reads tasks with zero nags, and still asks before writing or deleting.
