@@ -15,9 +15,13 @@ export default defineWorkflowTool({
   }),
   async execute({ targetSlug, message }, ctx) {
     "use workflow";
-    const prep = await preparePeerHandoff(targetSlug);
+    const normalized = targetSlug.trim().toLowerCase();
+    const prep = await preparePeerHandoff(normalized);
+    if (prep.error) {
+      return { ok: false, error: prep.error };
+    }
     if (!prep.peer) {
-      return { ok: false, error: `Peer Spoon "${targetSlug}" does not exist.` };
+      return { ok: false, error: `Peer Spoon "${normalized}" does not exist.` };
     }
 
     try {
@@ -35,7 +39,7 @@ export default defineWorkflowTool({
         error: result.error?.message,
       };
     } finally {
-      if (prep.previousSlug && prep.previousSlug !== targetSlug) {
+      if (prep.previousSlug && prep.previousSlug !== normalized) {
         await restoreActiveSpoon(prep.previousSlug);
       }
     }
@@ -45,11 +49,26 @@ export default defineWorkflowTool({
 async function preparePeerHandoff(targetSlug: string): Promise<{
   previousSlug: string | null;
   peer: { slug: string; name: string; model: string } | null;
+  error?: string;
 }> {
   "use step";
-  const peer = await getSpoon(targetSlug);
-  if (!peer) return { previousSlug: null, peer: null };
+  if (targetSlug === "builder") {
+    return {
+      previousSlug: null,
+      peer: null,
+      error: `Cannot hand off to built-in "builder" from inside a forged Spoon.`,
+    };
+  }
   const previous = await getActiveSpoon();
+  if (previous && previous.slug === targetSlug) {
+    return {
+      previousSlug: previous.slug,
+      peer: null,
+      error: `Cannot hand off to yourself ("${targetSlug}"). Answer directly or delegate to a different peer Spoon.`,
+    };
+  }
+  const peer = await getSpoon(targetSlug);
+  if (!peer) return { previousSlug: previous?.slug ?? null, peer: null };
   await setActiveSpoon(targetSlug);
   return {
     previousSlug: previous?.slug ?? null,

@@ -82,10 +82,23 @@ export const SpoonEvalSpecSchema = z.object({
   expectedSubstring: z.string().optional(),
 });
 
+export const RESERVED_SPOON_SLUGS = new Set([
+  "builder",
+  "forging-spoons",
+  "spoon-runner",
+  "spoon_runner",
+  "peer-spoon",
+  "peer_spoon",
+]);
+
 export const SpoonBlueprintSchema = z.object({
   slug: z
     .string()
-    .regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "Use lowercase kebab-case slug, 2-41 chars."),
+    .regex(/^[a-z0-9][a-z0-9-]{1,40}$/, "Use lowercase kebab-case slug, 2-41 chars.")
+    .refine(
+      (slug) => !RESERVED_SPOON_SLUGS.has(slug.toLowerCase()),
+      "That slug is reserved for a built-in Forging Spoons agent. Pick a distinct kebab-case slug.",
+    ),
   name: z.string().min(2).max(60),
   tagline: z.string().min(4).max(120),
   model: z.string().default("openai/gpt-6-luna-fast"),

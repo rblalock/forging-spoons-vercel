@@ -55,3 +55,30 @@ A setup may report `eve link` as a prerequisite; run it, then retry the continua
 ## Validate the change
 
 Run the validation the task requests. When it does not establish the behavior you changed, run the narrowest relevant check.
+
+---
+
+## Forging Spoons Project Guide
+
+Before making non-trivial edits to Forging Spoons, read the repository's contributor skills:
+- `.agents/skills/forging-spoons-architecture/SKILL.md` — full codebase map (`agent/`, dynamic `spoon_runner`, Vercel Blob/Connect/Schedules, instrumentation, and `tui/`).
+- `.agents/skills/extend-forging-spoons/SKILL.md` — recipes and `eve@1.9.0` / Vercel Connect / `scriptc` gotchas.
+
+### Project Commands
+
+```sh
+npm run typecheck    # Type-check agent/ and tui/
+npm test             # Run unit tests (tests/spoons.test.ts + tui/app.test.ts)
+npm run build        # Compile eve app (.eve/ + .output/)
+npm run tui:build    # Compile native TUI binary -> dist/forging-spoons
+npm run eval         # Run live eve eval (evals/forge-and-verify.eval.ts)
+npm run dev:server   # Local eve server on :2000
+./dist/forging-spoons --prod   # Launch TUI pointed at linked Vercel prod
+./dist/forging-spoons --demo   # Offline TUI demo mode
+```
+
+### Repo Hygiene
+
+- Never commit `.env.local`, `.vercel/`, `.forging-spoons/`, `spoons/`, `dist/`, or any secrets/tokens.
+- Keep unit tests in `tests/` or `tui/` (never inside `agent/`) so `eve build` does not bundle test files.
+- Always keep human-in-the-loop dialogs (`dialog`, `hitl-approval`, `approval-options`) locked in `tui/app.ts`'s `agentServer` allow-list.

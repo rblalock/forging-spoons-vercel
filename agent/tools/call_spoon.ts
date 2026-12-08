@@ -19,11 +19,18 @@ export default defineWorkflowTool({
   }),
   async execute({ slug, message }, ctx) {
     "use workflow";
-    const spoon = await loadAndActivateSpoon(slug);
+    const normalized = slug.trim().toLowerCase();
+    if (normalized === "builder") {
+      return {
+        ok: false,
+        error: `"builder" is the root Forging Spoons agent — handle builder tasks directly instead of calling call_spoon.`,
+      };
+    }
+    const spoon = await loadAndActivateSpoon(normalized);
     if (!spoon) {
       return {
         ok: false,
-        error: `No forged Spoon found with slug "${slug}". Call list_spoons to inspect available agents.`,
+        error: `No forged Spoon found with slug "${normalized}". Call list_spoons to inspect available agents.`,
       };
     }
 

@@ -108,9 +108,11 @@ export default defineTool({
       checks,
     };
 
+    const preservedLive =
+      record.status === "live" || record.status === "shipped" || record.status === "deployed";
     const updated = await upsertSpoon({
       ...record,
-      status: passed ? "verified" : "draft",
+      status: passed ? (preservedLive ? record.status : "verified") : "draft",
       updatedAt: report.verifiedAt,
       verification: report,
     });

@@ -16,6 +16,8 @@
     "start": "eve start",
     "tui": "node tui/app.ts",
     "tui:build": "scriptc build tui/app.ts -o dist/forging-spoons",
+    "test": "npm run test:spoons && npm run test:tui",
+    "test:spoons": "node --test tests/spoons.test.ts",
     "test:tui": "node --test tui/app.test.ts",
     "typecheck": "tsc"
   },

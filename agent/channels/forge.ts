@@ -70,9 +70,10 @@ export default defineChannel({
       const denied = await authorize(request);
       if (denied) return denied;
 
-      const spoon = await getSpoon(params.slug);
+      const slug = params.slug.trim().toLowerCase();
+      const spoon = await getSpoon(slug);
       if (!spoon) {
-        return Response.json({ ok: false, error: `Spoon "${params.slug}" not found.` }, { status: 404 });
+        return Response.json({ ok: false, error: `Spoon "${slug}" not found.` }, { status: 404 });
       }
       return Response.json({ ok: true, spoon });
     }),
@@ -81,9 +82,10 @@ export default defineChannel({
       const denied = await authorize(request);
       if (denied) return denied;
 
-      const spoon = await setActiveSpoon(params.slug);
+      const slug = params.slug.trim().toLowerCase();
+      const spoon = await setActiveSpoon(slug);
       if (!spoon) {
-        return Response.json({ ok: false, error: `Spoon "${params.slug}" not found.` }, { status: 404 });
+        return Response.json({ ok: false, error: `Spoon "${slug}" not found.` }, { status: 404 });
       }
       return Response.json({ ok: true, activeSlug: spoon.slug, spoon });
     }),
@@ -92,9 +94,16 @@ export default defineChannel({
       const denied = await authorize(request);
       if (denied) return denied;
 
-      const deleted = await deleteSpoon(params.slug);
+      const slug = params.slug.trim().toLowerCase();
+      if (slug === "builder") {
+        return Response.json(
+          { ok: false, error: `Cannot delete built-in root agent "builder".` },
+          { status: 400 },
+        );
+      }
+      const deleted = await deleteSpoon(slug);
       if (!deleted) {
-        return Response.json({ ok: false, error: `Spoon "${params.slug}" not found.` }, { status: 404 });
+        return Response.json({ ok: false, error: `Spoon "${slug}" not found.` }, { status: 404 });
       }
       return Response.json({ ok: true, deletedSlug: deleted.slug, deletedName: deleted.name });
     }),

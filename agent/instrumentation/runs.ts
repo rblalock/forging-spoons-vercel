@@ -52,6 +52,8 @@ function extractMessageText(message: unknown): string {
 function inferAgentFromText(text: string): string | null {
   const targetMatch = text.match(/\[Target forged agent:\s*([a-z0-9-]+)\]/i);
   if (targetMatch?.[1]) return targetMatch[1].toLowerCase();
+  const tuiMatch = text.match(/^Target forged Spoon:\s*"([a-z0-9-]+)"/i);
+  if (tuiMatch?.[1]) return tuiMatch[1].toLowerCase();
   const schedMatch = text.match(/Scheduled run for forged Spoon "([a-z0-9-]+)"/i);
   if (schedMatch?.[1]) return schedMatch[1].toLowerCase();
   const explicitMatch = text.trim().match(/^[@/]([a-z0-9][a-z0-9-]{1,40})\b/i);
@@ -64,6 +66,7 @@ function inferAgentFromText(text: string): string | null {
 function cleanPrompt(text: string): string {
   const withoutTag = text
     .replace(/^\[Target forged agent:\s*[a-z0-9-]+\][\s\S]*?User message:\s*/i, "")
+    .replace(/^Target forged Spoon:\s*"[a-z0-9-]+[\s\S]*?:\n\n/i, "")
     .trim();
   return (withoutTag || text || "(turn)").replace(/\s+/g, " ").slice(0, 200);
 }
@@ -232,7 +235,7 @@ export default defineInstrumentation({
       }
 
       run.spans.push({
-        id: event.callId,
+        id: event.idempotencyKey || event.callId,
         name,
         kind,
         startMs: Math.max(0, (event.startedAtMs ?? now) - run.startedAtMs),
@@ -257,7 +260,9 @@ export default defineInstrumentation({
       if (!run) return;
 
       const now = Date.now();
-      const span = [...run.spans].reverse().find((s) => s.status === "running" && s.kind !== "turn");
+      const span =
+        run.spans.find((s) => s.id === event.idempotencyKey) ??
+        [...run.spans].reverse().find((s) => s.status === "running" && s.kind !== "turn");
       if (span) {
         span.endMs = Math.max(span.startMs + 1, (event.completedAtMs ?? now) - run.startedAtMs);
         span.status =

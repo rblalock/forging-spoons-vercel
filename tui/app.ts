@@ -132,7 +132,10 @@ async function refreshForgeData(): Promise<void> {
     state.connectionDetail = config.baseUrl;
   } catch (err) {
     state.connection = "error";
-    state.connectionDetail = err instanceof Error ? err.message : String(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    state.connectionDetail = msg.includes("401")
+      ? `${msg} — refresh VERCEL_OIDC_TOKEN with \`vercel env pull .env.local\``
+      : msg;
   }
   redraw();
 }
@@ -285,7 +288,7 @@ async function sendPrompt(raw: string): Promise<void> {
   }
 
   const outbound = state.chatTarget
-    ? `Target forged Spoon: "${state.chatTarget}". If the user is asking to modify this Spoon's instructions, filters, or tool code, call update_spoon({ slug: "${state.chatTarget}", ... }) directly (do not use edit_file). Otherwise call activate_spoon({ slug: "${state.chatTarget}" }) if needed and delegate to spoon_runner to answer concisely (no [slug] prefix needed in TUI):\n\n${prompt}`
+    ? `Target forged Spoon: "${state.chatTarget}". If the user is asking to modify this Spoon's instructions, filters, connections, or tool code, call update_spoon({ slug: "${state.chatTarget}", ... }) directly (do not use edit_file). Otherwise call call_spoon({ slug: "${state.chatTarget}", message: ... }) so it runs on its own declared model and answer concisely (no [slug] prefix needed in TUI):\n\n${prompt}`
     : prompt;
 
   try {

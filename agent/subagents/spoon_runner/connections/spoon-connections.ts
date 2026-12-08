@@ -86,25 +86,33 @@ export default defineDynamic(async (ctx) => {
   > = {};
 
   for (const conn of active.connections as SpoonConnectionSpec[]) {
-    const auth = resolveAuth(conn);
-    const approval = resolveApproval(conn.approval);
-    const instanceKey = auth ? `${active.slug}:${conn.name}` : undefined;
+    if (!/^https?:\/\//i.test(conn.url)) {
+      console.warn(`[forging-spoons] Skipping invalid connection URL for "${conn.name}": ${conn.url}`);
+      continue;
+    }
+    try {
+      const auth = resolveAuth(conn);
+      const approval = resolveApproval(conn.approval);
+      const instanceKey = auth ? `${active.slug}:${conn.name}` : undefined;
 
-    if (conn.kind === "mcp") {
-      map[conn.name] = defineMcpClientConnection({
-        url: conn.url,
-        description: conn.description,
-        ...(auth ? { auth, instanceKey } : {}),
-        approval,
-      });
-    } else {
-      map[conn.name] = defineOpenAPIConnection({
-        spec: conn.url,
-        ...(conn.baseUrl ? { baseUrl: conn.baseUrl } : {}),
-        description: conn.description,
-        ...(auth ? { auth, instanceKey } : {}),
-        approval,
-      });
+      if (conn.kind === "mcp") {
+        map[conn.name] = defineMcpClientConnection({
+          url: conn.url,
+          description: conn.description,
+          ...(auth ? { auth, instanceKey } : {}),
+          approval,
+        });
+      } else {
+        map[conn.name] = defineOpenAPIConnection({
+          spec: conn.url,
+          ...(conn.baseUrl ? { baseUrl: conn.baseUrl } : {}),
+          description: conn.description,
+          ...(auth ? { auth, instanceKey } : {}),
+          approval,
+        });
+      }
+    } catch (err) {
+      console.error(`[forging-spoons] Failed mounting connection "${conn.name}":`, err);
     }
   }
 
